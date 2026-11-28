@@ -168,3 +168,19 @@ test("gc keeps every chain pin while a batch bisects and removes all of them aft
   assert.equal(removed.filter(name => name.startsWith(cand)).length, 4);
   assert.equal(await green.git("for-each-ref", "--format=%(refname)", cand), "");
 });
+
+test("patching a member of a bisecting batch discards its candidates and returns the other members to sealed", async t => {
+  const f = await batchFixture(t, wide);
+  await sealAll(f);
+  await f.setTable({ "A,B,C,D": 1 });
+  assert.equal((await f.integrate("top")).status, "bisecting");
+  const s = await f.status();
+  await f.call("amend", { node: "B", expectedRev: s.graphRev, opId: "amend-b", patch: { exec: { prompt: "Write B v2" } } });
+  const after = await f.status();
+  assert.deepEqual(Object.values(after.candidates).map(c => c.state), ["discarded"]);
+  for (const id of ["A", "C", "D"]) assert.deepEqual([after.nodes[id].status, after.nodes[id].attempt.candidateId], ["sealed", undefined]);
+  assert.equal(after.nodes.B.status, "pending");
+  await f.setTable({});
+  const next = await f.integrate("again");
+  assert.deepEqual([next.status, next.nodeId], ["accepted", "A"]);
+});
