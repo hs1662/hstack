@@ -85,7 +85,10 @@ const positive = (value, label) => safeInteger(value, label, 1);
 const maxWorktrees = (value, label) => {
   if (positive(value, label) > 64) throw schemaError(`${label} must not exceed 64`);
 };
-const integrationPolicy = fields({ B0: oneOf(1), Bmax: oneOf(1), K: oneOf(5), maxOpenWorktrees: maxWorktrees });
+const integrationPolicy = (value, label) => {
+  fields({ B0: oneOf(1, 2, 3, 4), Bmax: oneOf(1, 2, 3, 4), K: oneOf(5), maxOpenWorktrees: maxWorktrees })(value, label);
+  if (value.B0 > value.Bmax) throw schemaError(`${label}.B0 must not exceed Bmax`);
+};
 const sealPolicy = fields({ maxChangedPaths: positive, maxBlobBytes: positive, allowSymlinks: oneOf(true, false) });
 
 export function normalizeV2Policy(input = {}, defaultMaxOpenWorktrees) {
@@ -188,14 +191,14 @@ const worktreeRecord = value => {
   }, label);
 };
 const candidateId = matching(/^g[0-9]+(?:\.[0-9]+)+$/);
-const candidateItems = (validate, min = 1) => (value, label) => {
+const candidateItems = (validate, min = 0, max = 4) => (value, label) => {
   items(validate)(value, label);
-  if (value.length < min || value.length > 1) throw schemaError(`${label} exceeds the M2 candidate size`);
+  if (value.length < min || value.length > max) throw schemaError(`${label} exceeds the candidate size`);
 };
 const integrationCandidate = {
   ...records.IntegrationCandidate, candidateId, generation: safeInteger, gateKey: nullable(hash), promotionOp: nonempty,
   orderedAttempts: candidateItems(producer), workerOids: candidateItems(gitOid), pinRefs: candidateItems(nonempty),
-  checkReceiptIds: candidateItems(hash, 0),
+  checkReceiptIds: candidateItems(hash, 0, 64),
   state: oneOf('built', 'gating', 'green', 'red', 'bisecting', 'published', 'discarded'), measuredUri: optional(casAddress),
 };
 const publishIntent = fields({
@@ -214,6 +217,7 @@ const v2Run = {
   worktreeInclude: items(nonempty), checkoutBytes: safeInteger, pendingPublish: nullable(publishIntent),
   lastPublished: nullable(publishIntent), publishRepairs: safeInteger,
   policy: fields({ integration: integrationPolicy, seal: sealPolicy }),
+  currentBatchSize: optional(oneOf(1, 2, 3, 4)), consecutiveGreen: optional(safeInteger),
 };
 const runtimeRecords = {
   Run: {
