@@ -127,6 +127,23 @@ test("O-B-4: a red baseline blames nobody and sends every member back to sealed"
   assert.equal((await f.integrate("again")).status, "accepted");
 });
 
+const aimd = async f => { const s = await f.status(); return [s.currentBatchSize ?? 1, s.consecutiveGreen ?? 0]; };
+
+// Seven seals and six integrates are too slow for the 30 s file limit of the fast tier. The fast tier keeps the pure AIMD step test.
+test("O-B-5: K=5 green candidates double B, and a red candidate resets it to 1", async t => {
+  const f = await batchFixture(t, { count: 7, policy: { Bmax: 2 } });
+  for (const id of f.ids) await f.seal(id);
+  assert.deepEqual(await aimd(f), [1, 0]);
+  for (let i = 0; i < 5; i++) {
+    assert.equal((await f.integrate(`a${i}`)).status, "accepted");
+    assert.deepEqual(await aimd(f), i < 4 ? [1, i + 1] : [2, 0]);
+  }
+  await f.setTable({ [f.ids.join(",")]: 1 });
+  const red = await f.integrate("red");
+  assert.deepEqual([red.status, red.nodes.map(n => n.nodeId)], ["bisecting", ["F", "G"]]);
+  assert.deepEqual(await aimd(f), [1, 0]);
+});
+
 test("O-B-6: a probe whose merge fails leaves the batch unresolved and inject-repair accepts a held member", async t => {
   const f = await batchFixture(t, { count: 2, policy: { B0: 2, Bmax: 4 } }), merges = await mergeShim(t, f);
   await sealAll(f);

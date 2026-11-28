@@ -56,21 +56,6 @@ test("O-B-6: non-monotone, errored and over-budget histories are unresolved, nev
 });
 
 const members = (s, cid) => s.candidates[cid].orderedAttempts.map(a => a.nodeId);
-const aimd = async f => { const s = await f.status(); return [s.currentBatchSize ?? 1, s.consecutiveGreen ?? 0]; };
-
-test("O-B-5: K=5 green candidates double B, and a red candidate resets it to 1", async t => {
-  const f = await batchFixture(t, { count: 7, policy: { Bmax: 2 } });
-  for (const id of f.ids) await f.seal(id);
-  assert.deepEqual(await aimd(f), [1, 0]);
-  for (let i = 0; i < 5; i++) {
-    assert.equal((await f.integrate(`a${i}`)).status, "accepted");
-    assert.deepEqual(await aimd(f), i < 4 ? [1, i + 1] : [2, 0]);
-  }
-  await f.setTable({ [f.ids.join(",")]: 1 });
-  const red = await f.integrate("red");
-  assert.deepEqual([red.status, red.nodes.map(n => n.nodeId)], ["bisecting", ["F", "G"]]);
-  assert.deepEqual(await aimd(f), [1, 0]);
-});
 
 test("O-B-5: the AIMD step doubles every K greens up to Bmax and any red returns to 1", () => {
   const sizes = [];
