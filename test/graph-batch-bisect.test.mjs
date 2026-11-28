@@ -214,3 +214,22 @@ test("a fresh probe whose second merge fails leaves no pin behind under its unus
   const recorded = new Set(Object.values(s.candidates).flatMap(c => c.pinRefs));
   assert.deepEqual((await f.git("for-each-ref", "--format=%(refname)", cand)).split("\n").filter(name => !recorded.has(name)), []);
 });
+
+const members = (s, cid) => s.candidates[cid].orderedAttempts.map(a => a.nodeId);
+
+test("a run that leaves Bmax at 1 writes no batch state", async t => {
+  const f = await batchFixture(t, { count: 2, policy: {} });
+  for (const id of f.ids) await f.seal(id);
+  for (const id of f.ids) assert.deepEqual([(await f.integrate(`d${id}`)).nodes], [undefined]);
+  const s = await f.status();
+  assert.deepEqual(["currentBatchSize", "consecutiveGreen"].filter(k => k in s), []);
+});
+
+test("O-B-7: a node whose gate command differs is not batched with the head", async t => {
+  const f = await batchFixture(t, { count: 4, policy: { B0: 4, Bmax: 4 }, extra: id => id === "C" ? { timeoutMs: 25000 } : {} });
+  for (const id of f.ids) await f.seal(id);
+  const first = await f.integrate("first"), second = await f.integrate("second"), s = await f.status();
+  assert.deepEqual(members(s, first.candidateId), ["A", "B", "D"]);
+  assert.deepEqual(members(s, second.candidateId), ["C"]);
+  assert.deepEqual([first.status, second.status, (await f.integrate("done")).status], ["accepted", "accepted", "idle"]);
+});
