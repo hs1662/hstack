@@ -126,6 +126,8 @@ function invalidate(state, node, reuse) {
     throw graphError(V2_WRITE_ERROR, 'cannot invalidate an active workspace writer');
   }
   if (node.status === 'integrating') {
+    // The accepted ref may already hold the pending candidate, so recovery must settle it before a patch can fence a member.
+    if (state.pendingPublish) throw graphError('ERR_NOT_READY', 'publication pending: run integrate or resume before patching');
     // A batch lives or dies together: a stale probe must not look publishable, and its siblings must not be stranded.
     for (const candidate of Object.values(state.candidates)) {
       const names = candidate.orderedAttempts.some(attempt => attempt.nodeId === node.id && attempt.epoch === node.attempt?.epoch);
