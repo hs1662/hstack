@@ -35,8 +35,22 @@ v2 쓰기에는 Claude의 `isolation: worktree`도, Agy의 branch·share 작업�
 | `held_conflict` | `ERR_MERGE_CONFLICT` | `inject-repair`로 고친다. 수리 노드는 원래 `writeScope`를 물려받는다. |
 | `held_integration` | `ERR_INTEGRATION_DIVERGED`, `ERR_REPO_CONFIG_TAMPERED`, `ERR_GIT_MERGE_INPUT`, `ERR_GIT_MERGE_FAILED` | 원인을 조사한다. `refs/hstack/**`를 손으로 덮어쓰지 않는다. |
 | `failed_logic` | 후보 게이트 적색 | 실패 영수증의 후보 커밋과 측정값을 본다. |
+| `bisecting` | 배치가 적색이라 원인을 좁히는 중이다 | 다음 `integrate`를 다른 opId로 다시 부른다. |
+| `held_conflict` | `ERR_BATCH_INTERACTION` | 배치 안의 모든 지목 노드에 `inject-repair`를 한다. |
+| `sealed` + `diagnostic: "baseline_red"` | 기준선이 이미 적색이다 | 아무도 지목하지 않는다. 기반의 문제를 먼저 고치고 다시 부른다. |
 
 후보를 측정하는 중에 다시 부르면 `ERR_GATE_IN_PROGRESS`다.
+
+## 배치 통합 (선택)
+
+기본 정책은 `{ B0: 1, Bmax: 1, K: 5 }`라 후보 하나가 노드 하나다. 명세의 `policy.integration.Bmax`를 2~4로 주면 배치가 켜진다. `B0`는 시작 크기이고 `Bmax` 이하여야 한다. 배치 크기는 후보가 연속 `K=5`번 녹색이면 두 배(상한 `Bmax`)가 되고, 적색이 나오면 1로 돌아간다. 같은 배치에는 게이트 명령(`gateArgv`, `timeoutMs`, `testPlan`, `auditPolicy`, `gateVersion`)이 정확히 같은 노드만 들어간다. 다른 노드와 `flaky` 노드는 따로 B=1로 통합한다.
+
+호스트는 평소처럼 `idle`이 나올 때까지 `integrate`를 부른다. 배치가 녹색이면 한 번에 게시하고 응답의 `nodes`에 노드별 상태를 싣는다. 배치가 적색이면 `bisecting`이 나온다. 이때 `integrate`는 한 번 부를 때마다 게이트를 한 번만 돌린다. 그러니 다른 opId로 계속 부르면 된다. 중간에 죽어도 다음 호출이 기록된 판정에서 이어 간다.
+
+1. 먼저 같은 기반(`oldTip`)에서 기준선을 한 번 검사한다. 기준선이 적색이면 아무도 지목하지 않고 모두 `sealed`로 돌린다.
+2. 접두사 이분 탐색은 연쇄 병합으로 이미 만든 커밋을 쓴다. 다시 병합하지 않는다. 단일 원인이면 `failed_logic`으로 지목하고, 그 앞의 녹색 접두사는 다시 검증하지 않고 게시한다. 나머지 노드는 `sealed`로 돌아가 다음 호출에서 통합된다.
+3. 각각은 녹색인데 합치면 적색이면 상호작용이다. 의존을 지키며 최소 집합(ddmin)까지 줄이고, 그 노드들을 함께 `held_conflict`(`ERR_BATCH_INTERACTION`)로 보류한다. 영수증 `receiptUri`에는 `failureSet`, 후보 커밋, 판정 목록이 들어 있다. 지목된 노드마다 `inject-repair`를 한다.
+4. 판정이 단조롭지 않거나, 병합이 실패하거나, 예산을 넘으면 `unresolved`다. 배치 전체를 같은 방식으로 보류하고 영수증에 `unresolved` 원인이 남는다.
 
 ## land
 
