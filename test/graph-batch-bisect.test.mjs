@@ -184,3 +184,16 @@ test("patching a member of a bisecting batch discards its candidates and returns
   const next = await f.integrate("again");
   assert.deepEqual([next.status, next.nodeId], ["accepted", "A"]);
 });
+
+test("a fresh probe whose second merge fails leaves no pin behind under its unused candidate id", async t => {
+  const f = await batchFixture(t, wide), merges = await mergeShim(t, f);
+  await sealAll(f);
+  await f.setTable({ "A,B,C,D": 1 });
+  await f.integrate("top");
+  await merges.failFrom(7); // 4 chain merges, 1 for the solo probe of D, then the second merge of the {A,D} probe
+  const done = (await drain(f, "probe")).at(-1), s = await f.status();
+  assert.deepEqual(byNode(done), { A: "held_conflict", B: "held_conflict", C: "held_conflict", D: "held_conflict" });
+  assert.equal((await blob(f, s.nodes.A.receiptUri)).unresolved, "error");
+  const recorded = new Set(Object.values(s.candidates).flatMap(c => c.pinRefs));
+  assert.deepEqual((await f.git("for-each-ref", "--format=%(refname)", cand)).split("\n").filter(name => !recorded.has(name)), []);
+});

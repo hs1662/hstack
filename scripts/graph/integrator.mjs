@@ -103,7 +103,8 @@ async function build(ctx, plan) {
     if (await changedConfig(state)) reason = tampered;
     if (await revParse(state.workspace, state.integrationRef) !== state.acceptedTip) reason = diverged;
     const pins = reused ? batch.pinRefs.slice(0, nodes.length) : chainRefs(s.runId, cid, links.length);
-    if (!reason && !reused) {
+    // A probe whose merge stopped records only an error verdict: it must leave no pin under an id that stays unused.
+    if (!reason && !reused && !(plan.probe && stop)) {
       for (const [i, pin] of pins.entries()) {
         const existing = await revParse(s.workspace, pin);
         if (existing === null) await updateRef(s.workspace, [pin, links[i].commit, zero(links[i].commit)]);
@@ -123,7 +124,8 @@ async function build(ctx, plan) {
       const batchState = bisecting(state);
       if (reason) {
         for (const m of membersOf(state, batchState)) held(m, reason);
-        for (const c of Object.values(state.candidates)) if (["bisecting", "green", "red", "gating"].includes(c.state)) c.state = "discarded";
+        const { records } = await decision(io, state, batchState);
+        for (const c of [batchState, ...records.map(r => state.candidates[r.candidateId]).filter(Boolean)]) c.state = "discarded";
         out = listed(state, batchState, membersOf(state, batchState));
       } else {
         batchState.checkReceiptIds.push((await put(io, { members: plan.set, candidateId: null, candidateCommit: null, verdict: "error",
