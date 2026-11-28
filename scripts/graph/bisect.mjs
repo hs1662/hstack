@@ -16,6 +16,9 @@ class Need extends Error {
   constructor(probe) { super("verdict needed"); this.probe = probe; }
 }
 
+/** AIMD (SSOT 4.7): [next B, next green streak] after one top-level candidate. */
+export const aimd = (size, streak, green, { Bmax, K }) => !green ? [1, 0] : streak + 1 >= K ? [Math.min(Bmax, 2 * size), 0] : [size, streak + 1];
+
 const subset = (a, b) => a.every(i => b.includes(i));
 
 export function decide({ size, deps = {}, verdicts, budget = 3 * size }) {

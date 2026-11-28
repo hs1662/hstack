@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { closure, decide, key } from "../scripts/graph/bisect.mjs";
+import { aimd as next, closure, decide, key } from "../scripts/graph/bisect.mjs";
+import { batchFixture } from "./graph-batch-fixture.mjs";
 
 // Drive decide() like the engine does: one verdict per call, from a table of hidden outcomes.
 function run(size, red, { deps, budget } = {}) {
@@ -52,4 +53,47 @@ test("O-B-6: non-monotone, errored and over-budget histories are unresolved, nev
   assert.deepEqual(decide({ size: 4, verdicts: { "": "green", "0,1": "error" } }), { ...all, cause: "error" });
   assert.deepEqual(decide({ size: 4, verdicts: { "": "green", "0,1": "green" }, budget: 1 }), { ...all, cause: "budget" });
   assert.deepEqual(run(4, has(1, 3), { budget: 3 }), { ...all, cause: "budget", probes: [[], [0, 1], [0, 1, 2], [3]] });
+});
+
+const members = (s, cid) => s.candidates[cid].orderedAttempts.map(a => a.nodeId);
+const aimd = async f => { const s = await f.status(); return [s.currentBatchSize ?? 1, s.consecutiveGreen ?? 0]; };
+
+test("O-B-5: K=5 green candidates double B, and a red candidate resets it to 1", async t => {
+  const f = await batchFixture(t, { count: 7, policy: { Bmax: 2 } });
+  for (const id of f.ids) await f.seal(id);
+  assert.deepEqual(await aimd(f), [1, 0]);
+  for (let i = 0; i < 5; i++) {
+    assert.equal((await f.integrate(`a${i}`)).status, "accepted");
+    assert.deepEqual(await aimd(f), i < 4 ? [1, i + 1] : [2, 0]);
+  }
+  await f.setTable({ [f.ids.join(",")]: 1 });
+  const red = await f.integrate("red");
+  assert.deepEqual([red.status, red.nodes.map(n => n.nodeId)], ["bisecting", ["F", "G"]]);
+  assert.deepEqual(await aimd(f), [1, 0]);
+});
+
+test("O-B-5: the AIMD step doubles every K greens up to Bmax and any red returns to 1", () => {
+  const sizes = [];
+  let state = [1, 0];
+  for (let i = 0; i < 15; i++) { state = next(state[0], state[1], true, { Bmax: 4, K: 5 }); sizes.push(state[0]); }
+  assert.deepEqual(sizes, [1, 1, 1, 1, 2, 2, 2, 2, 2, 4, 4, 4, 4, 4, 4]);
+  assert.deepEqual(next(4, 3, false, { Bmax: 4, K: 5 }), [1, 0]);
+  assert.deepEqual(next(3, 4, true, { Bmax: 4, K: 5 }), [4, 0]);
+});
+
+test("a run that leaves Bmax at 1 writes no batch state", async t => {
+  const f = await batchFixture(t, { count: 2, policy: {} });
+  for (const id of f.ids) await f.seal(id);
+  for (const id of f.ids) assert.deepEqual([(await f.integrate(`d${id}`)).nodes], [undefined]);
+  const s = await f.status();
+  assert.deepEqual(["currentBatchSize", "consecutiveGreen"].filter(k => k in s), []);
+});
+
+test("O-B-7: a node whose gate command differs is not batched with the head", async t => {
+  const f = await batchFixture(t, { count: 4, policy: { B0: 4, Bmax: 4 }, extra: id => id === "C" ? { timeoutMs: 25000 } : {} });
+  for (const id of f.ids) await f.seal(id);
+  const first = await f.integrate("first"), second = await f.integrate("second"), s = await f.status();
+  assert.deepEqual(members(s, first.candidateId), ["A", "B", "D"]);
+  assert.deepEqual(members(s, second.candidateId), ["C"]);
+  assert.deepEqual([first.status, second.status, (await f.integrate("done")).status], ["accepted", "accepted", "idle"]);
 });

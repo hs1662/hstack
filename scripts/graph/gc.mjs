@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { graphError } from "./schema.mjs";
 import { commonDir, gitOk } from "./git.mjs";
-import { acceptedRef, candRef, nodeKey, pinRef } from "./worktree.mjs";
+import { acceptedRef, chainRefs, nodeKey, pinRef } from "./worktree.mjs";
 import { withLock } from "./lock.mjs";
 import { markJournal } from "./wal-store.mjs";
 
@@ -125,13 +125,13 @@ export const nextCandidateId = s => `g${s.integrationGeneration}.${1 + Object.va
 export async function reclaimRefLocks(s) {
   if (s?.schemaVersion !== 2) return;
   if (typeof s.runId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(s.runId)) throw corrupt("Invalid ref namespace");
-  const dir = await commonDir(s.workspace), refs = [candRef(s.runId, nextCandidateId(s))];
+  const dir = await commonDir(s.workspace), refs = chainRefs(s.runId, nextCandidateId(s), 4);
   if (s.pendingPublish?.ref === acceptedRef(s.runId)) refs.push(s.pendingPublish.ref);
   for (const n of Object.values(s.nodes)) {
     if (n.kind === "write" && n.status === "running") refs.push(pinRef(s.runId, nodeKey(n.id), n.attempt.epoch));
   }
   for (const c of Object.values(s.candidates)) {
-    if (["built", "gating"].includes(c.state) && /^g\d+(?:\.\d+)+$/.test(c.candidateId)) refs.push(candRef(s.runId, c.candidateId));
+    if (["built", "gating"].includes(c.state) && /^g\d+(?:\.\d+)+$/.test(c.candidateId)) refs.push(...chainRefs(s.runId, c.candidateId, 4));
   }
   for (const ref of refs) {
     const parent = await directory(dir, dirname(ref).split("/"), false);

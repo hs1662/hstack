@@ -18,6 +18,9 @@ export const lockReason = (runId, key, epoch, wtId) => `hstack:${runId}/${key}/e
 export const candidateLockReason = (runId, candidateId) => `hstack:${runId}/cand/${candidateId}`;
 export const pinRef = (runId, key, epoch) => `refs/hstack/pin/${runId}/${key}/e${epoch}`;
 export const candRef = (runId, candidateId) => `refs/hstack/cand/${runId}/${candidateId}`;
+// m_1 is pinned as the bare candidate ref, m_i (i >= 2) as <candidateId>.<i>; the last link is the candidate commit.
+export const chainId = (candidateId, i) => i === 1 ? candidateId : `${candidateId}.${i}`;
+export const chainRefs = (runId, candidateId, n) => Array.from({ length: n }, (_, i) => candRef(runId, chainId(candidateId, i + 1)));
 export const acceptedRef = runId => `refs/hstack/runs/${runId}/accepted`;
 // Worker and candidate worktrees share these slots; this machine-sized value is only the initial policy.
 export const defaultMaxOpenWorktrees = (cpus = availableParallelism()) => Math.max(1, Math.min(4, Math.floor(cpus / 2)));
