@@ -6,7 +6,7 @@ import { factDigest } from "../scripts/graph/reducer.mjs";
 import { dispatch } from "../scripts/graph/state-machine.mjs";
 import { exec, ref, writer } from "./graph-integrate.test.mjs";
 
-export { ref, writer };
+export { exec, ref, writer };
 const names = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 export const ids = count => Array.from({ length: count }, (_, i) => names[i]);
 
