@@ -233,3 +233,11 @@ test("O-B-7: a node whose gate command differs is not batched with the head", as
   assert.deepEqual(members(s, second.candidateId), ["C"]);
   assert.deepEqual([first.status, second.status, (await f.integrate("done")).status], ["accepted", "accepted", "idle"]);
 });
+
+test("a host may use both X and X/m1 as op ids: both batches release every worker worktree", async t => {
+  const f = await batchFixture(t, { count: 4, policy: { B0: 2, Bmax: 2 } });
+  await sealAll(f);
+  for (const opId of ["X", "X/m1"]) assert.equal((await f.integrate(opId)).status, "accepted");
+  const workers = Object.values((await f.status()).worktrees).filter(w => w.kind === "worker");
+  assert.deepEqual(workers.map(w => [w.nodeId, w.phase]).sort(), f.ids.map(id => [id, "released"]));
+});
