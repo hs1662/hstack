@@ -319,12 +319,13 @@ async function finish(ctx, p, repair) {
 }
 
 // One worktree release per op id: a transaction replays by op id, so members after the first get a derived one.
+// The derived id starts with a reserved prefix, which dispatch refuses from a host, so no host op id can equal it.
 async function releaseWorkers(ctx, ids) {
   const s = await head(ctx);
   for (const [i, id] of ids.entries()) {
     const n = s.nodes[id], w = Object.values(s.worktrees).find(w => w.kind === "worker" && w.nodeId === id && w.epoch === n.attempt?.epoch);
     if (w && w.phase !== "released" && ["accepted", "failed_logic", "held_flaky"].includes(n.status)) {
-      await autoRelease(i ? { ...ctx, opId: `${ctx.opId}/m${i}` } : ctx, w.instructionPath, n.status);
+      await autoRelease(i ? { ...ctx, opId: `@hstack-worktree/m${i}/${ctx.opId}` } : ctx, w.instructionPath, n.status);
     }
   }
 }
