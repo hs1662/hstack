@@ -111,6 +111,21 @@ test("O-P-5: pending publication recovery preserves a third-party value", async 
   assert.equal(await f.git("rev-parse", ref), c.baseSha);
 });
 
+for (const point of ["PublishIntended", "CAS"]) {
+  test(`an amend after ${point} is refused until recovery has published the pending candidate exactly once`, async t => {
+    const f = await fixture(t);
+    await f.seal("B");
+    await interrupt(f, point);
+    const amend = () => f.call("amend", { node: "B", expectedRev: 1, opId: "amend-b", patch: { exec: { prompt: "Write B v2" } } });
+    await assert.rejects(amend(), { code: "ERR_NOT_READY" });
+    const s = await f.call("resume");
+    assert.deepEqual([s.nodes.B.status, s.pendingPublish, await f.git("rev-parse", ref)], ["accepted", null, s.acceptedTip]);
+    assert.equal((await f.frames()).filter(frame => frame.type === "Published").length, 1);
+    assert.equal((await amend()).nodeId, "B");
+    assert.equal((await f.call("status")).nodes.B.status, "pending");
+  });
+}
+
 test("O-P-4 control: an accepted.lock without an abandoned writer remains busy", async t => {
   const f = await fixture(t);
   await f.seal("B");
