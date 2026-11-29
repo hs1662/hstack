@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -114,6 +114,29 @@ test("registered Claude hooks preserve native agent input, distinguish ordinary 
   assert.ok(denied.hookSpecificOutput.permissionDecisionReason);
   const prompt = echo("UserPromptSubmit", { prompt: "권한 검증을 제거하는 게 맞지? 바로 수정해 줘." });
   assert.ok(prompt.hookSpecificOutput?.additionalContext);
+});
+
+test("an oversized first prompt keeps a Claude main session writable, but a clipped header that may carry a role fails closed", () => {
+  const rows = (records) => records.map(value => JSON.stringify(value)).join("\n") + "\n";
+  const user = (content, extra) => ({ type: "user", ...extra, message: { role: "user", content } });
+  const bash = (transcript_path) => echo("PreToolUse", { transcript_path, tool_name: "Bash", tool_input: { command: "pwd" } });
+  const long = `로그를 붙입니다.\n${"가".repeat(17_000)}`;
+  const main = join(dir, "oversized-main.jsonl");
+  writeFileSync(main, rows([user(long)]));
+  assert.deepEqual(bash(main), {});
+  writeFileSync(main, rows([user([{ type: "text", text: long }]),
+    { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "확인했습니다." }] } },
+    user("이제 테스트를 돌려 주세요.")]));
+  assert.deepEqual(bash(main), {});
+
+  const auditor = join(dir, "oversized-auditor.jsonl");
+  writeFileSync(auditor, rows([user(`${long}\n\n[hstack:독립감사]\n작업 경로: \`${dir}\``)]));
+  assert.match(bash(auditor).hookSpecificOutput?.permissionDecisionReason ?? "", /읽기전용/);
+  const agentDir = join(dir, "oversized-session", "subagents");
+  mkdirSync(agentDir, { recursive: true });
+  const agent = join(agentDir, "agent-long.jsonl");
+  writeFileSync(agent, rows([user(long, { isSidechain: true, agentId: "long", sessionId: "oversized-session" })]));
+  assert.match(bash(agent).hookSpecificOutput?.permissionDecisionReason ?? "", /읽기전용/);
 });
 
 test("registered Stop runs post analysis once and permits a blocked turn to finish", () => {

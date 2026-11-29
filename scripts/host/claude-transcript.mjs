@@ -1,6 +1,6 @@
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { basename, dirname } from "node:path";
-import { GATE_TOOL_NAME } from "../governance/constants.mjs";
+import { AUDITOR_SESSION_MARKER, CHALLENGER_SESSION_MARKER, GATE_TOOL_NAME, WORKER_SESSION_MARKER } from "../governance/constants.mjs";
 import { normalizeClaudeTool } from "./tools.mjs";
 
 const FILE_BYTES = 64 * 1024 * 1024;
@@ -13,6 +13,13 @@ const TEXT_CHARS = 16_384;
 const AGY_TYPES = new Set(["USER_INPUT", "PLANNER_RESPONSE", "SYSTEM_MESSAGE", "GENERIC", "ERROR_MESSAGE"]);
 const CLAUDE_METADATA = new Set(["session-owner", "queue-operation", "attachment", "summary", "file-history-snapshot", "system", "progress"]);
 const ignoredPrompt = /^\s*(?:<(?:system-reminder|local-command-caveat|local-command-stdout|command-name|task-notification|teammate-message)(?:\s[^<>]*)?>|\[Request interrupted by user(?: for tool use)?\]\s*$)/i;
+const ROLE_MARKERS = new Set([AUDITOR_SESSION_MARKER, CHALLENGER_SESSION_MARKER, WORKER_SESSION_MARKER]);
+
+// The ledger takes a role only from a whole marker line, so a clipped prompt without one still opens as main.
+function mayCarryRole(content) {
+  const texts = typeof content === "string" ? [content] : content.map((block) => block.type === "text" ? block.text : "");
+  return texts.some((text) => typeof text === "string" && text.split(/\r?\n/).some((line) => ROLE_MARKERS.has(line.trim())));
+}
 
 // Host-generated prompts (task notifications, reminders, command echoes) never open a turn.
 export function isHostGeneratedPrompt(text) {
@@ -257,7 +264,7 @@ function decode(lines, headerOnly, sidechain = null) {
         row.sourceToolAssistantUUID) continue;
     const prompt = userText(content);
     if (!prompt) continue;
-    if (!hasHeader && prompt.oversized) return { available: false, events: [] };
+    if (!hasHeader && prompt.oversized && (sidechain || mayCarryRole(content))) return { available: false, events: [] };
     hasHeader = true;
     calls.clear();
     events.push({ type: "USER_INPUT", stepIndex, content: prompt.text });
