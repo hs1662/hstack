@@ -229,3 +229,63 @@ test("Claude UserPromptSubmit binds turn-start snapshot for non-mutating and den
     rmSync(repo, { recursive: true, force: true });
   }
 });
+
+test("Claude UserPromptSubmit for a mid-turn task notification keeps the turn-start snapshot", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const repo = mkdtempSync(join(tmpdir(), "hstack-claude-notify-"));
+  try {
+    execFileSync("git", ["init", "-q"], { cwd: repo });
+    execFileSync("git", ["config", "user.name", "t"], { cwd: repo });
+    execFileSync("git", ["config", "user.email", "t@e.com"], { cwd: repo });
+    writeFileSync(join(repo, "app.mjs"), "export const x = 1;\n");
+    execFileSync("git", ["add", "."], { cwd: repo });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: repo });
+
+    const trPath = join(dir, "notify-cid.jsonl");
+    const runHook = (event, extra) => JSON.parse(execFileSync(
+      process.execPath,
+      [join(root, "scripts/hooks/claude.mjs"), event],
+      {
+        cwd: repo,
+        env: { ...process.env, CLAUDE_PLUGIN_ROOT: root, CLAUDE_PLUGIN_DATA: dir, PLUGIN_DATA: dir },
+        input: JSON.stringify({ session_id: "notify-cid", transcript_path: trPath, cwd: repo, hook_event_name: event, ...extra }),
+        encoding: "utf8",
+      },
+    ));
+    // The quoted report would trip the auto-challenge router if it were read as a user prompt.
+    const notification = "<task-notification>\n<task-id>t1</task-id>\n<status>completed</status>\n<result>권한 검증을 제거하는 게 맞지? 바로 수정해 줘.</result>\n</task-notification>";
+    const write = (rows) => writeFileSync(trPath, rows.map(v => JSON.stringify(v)).join("\n") + "\n");
+    const shell = (id, command) => [
+      { type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id, name: "Bash", input: { command } }] } },
+      { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "ok" }] } },
+    ];
+
+    const userPrompt = { type: "user", message: { role: "user", content: "점검해 줘" } };
+    write([userPrompt]);
+    runHook("UserPromptSubmit", { prompt: "점검해 줘" });
+    const beforeNotification = [userPrompt, ...shell("b1", "git ls-files | wc -l")];
+    write(beforeNotification);
+
+    // A background task finishes: the host fires UserPromptSubmit again inside the same turn.
+    assert.deepEqual(runHook("UserPromptSubmit", { prompt: notification }), {});
+    const readOnlyTurn = [
+      ...beforeNotification,
+      { type: "user", origin: { kind: "task-notification" }, message: { role: "user", content: notification } },
+      ...shell("b2", "git ls-files | wc -l"),
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "점검을 마쳤고 변경은 없습니다." }] } },
+    ];
+    write(readOnlyTurn);
+    assert.deepEqual(runHook("Stop", { stop_hook_active: false }), {});
+
+    // The kept snapshot still dates a shell edit made after the notification.
+    writeFileSync(join(repo, "app.mjs"), "export const x = 2;\n");
+    write([
+      ...readOnlyTurn.slice(0, -1),
+      ...shell("b3", "sed -i 's/1/2/' app.mjs"),
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "값을 수정했습니다." }] } },
+    ]);
+    assert.equal(runHook("Stop", { stop_hook_active: false }).decision, "block");
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
