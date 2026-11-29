@@ -2443,7 +2443,8 @@ export function decideGate(input = {}, context = {}) {
       config: context.governanceConfig ?? null,
       numstatUnavailable: Boolean(ledger?.commitNumstatUnavailable || gitLedger?.numstatUnavailable),
     });
-  const allTurnAudits = Array.isArray(ledger.turnSubagentAudits) ? ledger.turnSubagentAudits : [];
+  // An async audit still awaiting its answer has no verdict yet, so it is neither an audit nor an audit error.
+  const allTurnAudits = Array.isArray(ledger.turnSubagentAudits) ? ledger.turnSubagentAudits.filter((audit) => !audit.pending) : [];
   const totalAuditRejects = allTurnAudits.filter((audit) => audit.verdict === "REJECT").length;
   const auditAnchorStep = (audit) =>
     typeof audit.launchedStepIndex === "number" ? audit.launchedStepIndex : audit.stepIndex;

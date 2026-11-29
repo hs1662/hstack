@@ -318,6 +318,39 @@ describe("decideGate independent audit escalation, R8, stale invalidation, E9/E1
     assert.equal(secondError.passed, true);
     assert.equal(secondError.details.auditDegradationReason, "error");
   });
+
+  it("does not count async audits still awaiting an answer as audit errors", () => {
+    const dir = createTempDir("hstack-async-pending-audits-");
+    const transcriptPath = join(dir, "transcript_full.jsonl");
+    const ack = (id) => `{\n  "conversationId": "${id}"\n}\nThe subagent will send you a message when it has completed its task.`;
+    const audit = { name: "invoke_subagent", args: { TypeName: AUDITOR_AGENT_NAME, Role: AUDITOR_ROLE_LABEL, Prompt: "감사" } };
+    writeFileSync(
+      transcriptPath,
+      toJsonl([
+        { step_index: 0, type: "USER_INPUT", content: "인증 토큰 수정해 줘" },
+        { step_index: 1, type: "PLANNER_RESPONSE", tool_calls: [{ name: "read_file", args: { Path: "auth/token.mjs" } }, { name: "edit_file", args: { Path: "auth/token.mjs" } }] },
+        { step_index: 2, type: "GENERIC", status: "DONE", content: "ok" },
+        { step_index: 3, type: "GENERIC", status: "DONE", content: "ok" },
+        { step_index: 4, type: "PLANNER_RESPONSE", tool_calls: [{ name: "run_command", args: { CommandLine: "node --test" } }] },
+        { step_index: 5, type: "GENERIC", status: "DONE", content: "ℹ pass 1\nℹ fail 0" },
+        { step_index: 6, type: "PLANNER_RESPONSE", tool_calls: [audit] },
+        { step_index: 7, type: "GENERIC", status: "DONE", content: ack("aaaaaaaa-1111-2222-3333-444444444444") },
+        { step_index: 8, type: "PLANNER_RESPONSE", tool_calls: [audit] },
+        { step_index: 9, type: "GENERIC", status: "DONE", content: ack("bbbbbbbb-1111-2222-3333-444444444444") },
+      ]),
+      "utf8",
+    );
+    const ledger = readFactLedger(transcriptPath, "/repo", "/repo");
+    const res = decideGate(
+      makeInput({
+        verification_runs: [{ command: "node --test", outcome: "pass" }],
+        unverified_scope: ["감사관 응답 대기 중"],
+      }),
+      { ledger, gitLedger: makeGitLedger(), testInfra: { hasTestSuite: true, indicators: ["test/"] } },
+    );
+    assert.equal(res.verdict, "ESCALATE_AUDIT_REQUIRED");
+    assert.equal(res.passed, false);
+  });
 });
 
 describe("fact-ledger Phase 2 extensions, git numstat, and 5MB performance", () => {

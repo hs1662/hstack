@@ -3331,6 +3331,7 @@ function scanTranscriptToLedger(filePath, cwd, gitRoot, onUserInput = null, turn
   ledger.pendingAsyncAuditLaunchSteps = Array.from(asyncAuditsByConversationId.values()).map((entry) => entry.launchedStepIndex);
   let pendingAfterLastWrite = 0;
   for (const entry of asyncAuditsByConversationId.values()) {
+    entry.pending = true;
     if (entry.launchedStepIndex > ledger.lastWriteStepIndex) {
       pendingAfterLastWrite += 1;
     }
