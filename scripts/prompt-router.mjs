@@ -26,6 +26,7 @@ import {
   resolvePluginDataDir,
   runHookCli,
 } from "./hook-io.mjs";
+import { isHostGeneratedPrompt } from "./host/claude-transcript.mjs";
 
 const SLASH_COMMAND_BYPASS_RE = /\/(?:hstack:)?hstack-(?:preflight|handoff)\b/i;
 
@@ -83,13 +84,16 @@ export function handlePreInvocation(stdinText, options = {}) {
   const effectiveCid = resolveEffectiveConversationKey(conversationId, cwd);
 
   const isClaude = payload.host === "claude-code";
+  const rawPrompt = payload.lastUserInput ?? payload.last_user_input;
+  // Claude fires UserPromptSubmit for a finished background task too; the transcript reader keeps that inside the turn.
+  const opensTurn = !(isClaude && isHostGeneratedPrompt(rawPrompt));
   const claudeLoaded =
     !options?.ledger && isClaude && transcriptPath ? readFactLedgerAndSteps(transcriptPath, cwd, "") : null;
   const ledger = options?.ledger ?? claudeLoaded?.ledger ?? (transcriptPath ? readTurnLedger(transcriptPath, cwd, "") : null);
   const turnStartStepIndex = ledger?.transcriptAvailable ? ledger.turnStartStepIndex : 0;
 
   // Turn-start baseline so Stop can see files that shell commands change during this turn.
-  if (cwd && isClaude) {
+  if (cwd && isClaude && opensTurn) {
     const lastStep = claudeLoaded?.steps?.at(-1);
     const alreadyRecordedPrompt =
       ledger?.transcriptAvailable &&
@@ -107,12 +111,11 @@ export function handlePreInvocation(stdinText, options = {}) {
             dataDir,
           },
     );
-  } else if (cwd && ledger?.transcriptAvailable) {
+  } else if (cwd && !isClaude && ledger?.transcriptAvailable) {
     saveTurnSnapshot({ conversationId: effectiveCid, turnStartStepIndex, snapshot: snapshotWorkingTree(cwd), dataDir });
   }
 
   const governanceConfig = options?.governanceConfig ?? readGovernanceConfig(dataDir);
-  const rawPrompt = payload.lastUserInput ?? payload.last_user_input;
   const sessionRole = ledger?.transcriptAvailable
     ? ledger.sessionRole
     : typeof rawPrompt === "string"
@@ -151,7 +154,7 @@ export function handlePreInvocation(stdinText, options = {}) {
     return injectSteps.length > 0 ? { injectSteps } : {};
   }
 
-  const evaluation = shouldAutoChallengePrompt(rawPrompt);
+  const evaluation = opensTurn ? shouldAutoChallengePrompt(rawPrompt) : { matched: false };
   if (!evaluation.matched) {
     return injectSteps.length > 0 ? { injectSteps } : {};
   }

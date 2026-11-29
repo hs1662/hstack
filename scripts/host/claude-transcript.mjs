@@ -14,6 +14,11 @@ const AGY_TYPES = new Set(["USER_INPUT", "PLANNER_RESPONSE", "SYSTEM_MESSAGE", "
 const CLAUDE_METADATA = new Set(["session-owner", "queue-operation", "attachment", "summary", "file-history-snapshot", "system", "progress"]);
 const ignoredPrompt = /^\s*(?:<(?:system-reminder|local-command-caveat|local-command-stdout|command-name|task-notification|teammate-message)(?:\s[^<>]*)?>|\[Request interrupted by user(?: for tool use)?\]\s*$)/i;
 
+// Host-generated prompts (task notifications, reminders, command echoes) never open a turn.
+export function isHostGeneratedPrompt(text) {
+  return typeof text === "string" && ignoredPrompt.test(text);
+}
+
 function object(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
