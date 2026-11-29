@@ -18,7 +18,7 @@ client = anthropic.Anthropic(
 )
 
 message = client.messages.create(
-    model="claude-sonnet-5-5",
+    model="claude-mythos-5-2",
     max_tokens=1024,
     messages=[{"role": "user", "content": "Hello, Claude"}],
 )
