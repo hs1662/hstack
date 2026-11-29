@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { createMcpServerHandler } from "../scripts/mcp/server.mjs";
 import { detectHost, getHostCapabilities, normalizeHookEvent, resolveHostPaths } from "../scripts/host/host-adapter.mjs";
 import { consumeMcpContext } from "../scripts/host/mcp-session.mjs";
 import { readTranscriptSteps, readTailTranscriptSteps } from "../scripts/hook-io.mjs";
@@ -318,5 +319,238 @@ test("Claude UserPromptSubmit for a mid-turn task notification keeps the turn-st
     assert.equal(runHook("Stop", { stop_hook_active: false }).decision, "block");
   } finally {
     rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("Claude shared checkout isolates idle external commits while catching session shell commits and tainted fail-closed paths", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const PASS_OUTPUT = "TAP version 13\n# tests 1\n# pass 1\n# fail 0\n";
+  const makeClaudeHooksRunner = (repo, trPath, cid) => {
+    const hooksCfg = json(json(".claude-plugin/plugin.json").hooks).hooks;
+    return (event, extra) => {
+      const name = extra.tool_name ?? "";
+      const cmds = hooksCfg[event].filter(e => !e.matcher || new RegExp(e.matcher).test(name)).flatMap(e => e.hooks ?? [e]);
+      assert.ok(cmds.length > 0, `expected hook registration for ${event}(${name})`);
+      return cmds.map(({ command }) => JSON.parse(execFileSync(command, {
+        shell: true, cwd: repo,
+        env: { ...process.env, CLAUDE_PLUGIN_ROOT: root, CLAUDE_PLUGIN_DATA: dir, PLUGIN_DATA: dir },
+        input: JSON.stringify({ session_id: cid, transcript_path: trPath, cwd: repo, hook_event_name: event, ...extra }),
+        encoding: "utf8",
+      })))[0] ?? {};
+    };
+  };
+  const callClaudeGate = (repo, trPath, cid, runHook, args) => {
+    const pre = runHook("PreToolUse", { tool_name: "mcp__plugin_hstack_gate__verify_completion", tool_input: args });
+    const prevEnv = { HSTACK_HOST: process.env.HSTACK_HOST, CLAUDE_PLUGIN_DATA: process.env.CLAUDE_PLUGIN_DATA };
+    process.env.HSTACK_HOST = "claude-code";
+    process.env.CLAUDE_PLUGIN_DATA = dir;
+    try {
+      const server = createMcpServerHandler({ dataDir: dir, register: "neutral" });
+      const res = server({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "verify_completion", arguments: pre.hookSpecificOutput.updatedInput } });
+      return res.result.content[0].text;
+    } finally {
+      if (prevEnv.HSTACK_HOST === undefined) delete process.env.HSTACK_HOST; else process.env.HSTACK_HOST = prevEnv.HSTACK_HOST;
+      if (prevEnv.CLAUDE_PLUGIN_DATA === undefined) delete process.env.CLAUDE_PLUGIN_DATA; else process.env.CLAUDE_PLUGIN_DATA = prevEnv.CLAUDE_PLUGIN_DATA;
+    }
+  };
+  const initRepo = (prefix) => {
+    const repo = mkdtempSync(join(tmpdir(), prefix));
+    execFileSync("git", ["init", "-q"], { cwd: repo });
+    execFileSync("git", ["config", "user.name", "t"], { cwd: repo });
+    execFileSync("git", ["config", "user.email", "t@e.com"], { cwd: repo });
+    writeFileSync(join(repo, "app.mjs"), "export const x = 1;\n");
+    writeFileSync(join(repo, "other.mjs"), "export const y = 1;\n");
+    writeFileSync(join(repo, "scratch.md"), "# note\n");
+    execFileSync("git", ["add", "."], { cwd: repo });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: repo });
+    return repo;
+  };
+  const writeRows = (p, rows) => writeFileSync(p, rows.map(v => JSON.stringify(v)).join("\n") + "\n");
+  const commitExternal = (repo) => {
+    writeFileSync(join(repo, "app.mjs"), "export const x = 99;\n");
+    writeFileSync(join(repo, "other.mjs"), "export const y = 99;\n");
+    execFileSync("git", ["commit", "-qam", "external-session-commit"], { cwd: repo });
+  };
+  const bashPair = (id, command, isError = false, extraInput = {}) => [
+    { type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id, name: "Bash", input: { command, ...extraInput } }] } },
+    { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, is_error: isError, content: isError ? "exit 1" : (command.includes("node --test") ? PASS_OUTPUT : "ok") }] } },
+  ];
+
+  // 1) Idle external commits must not pollute this session's Stop or verify_completion (both PostToolUse and PostToolUseFailure).
+  {
+    const repo = initRepo("hstack-shared-idle-");
+    try {
+      const trPath = join(dir, "shared-idle.jsonl");
+      const runHook = makeClaudeHooksRunner(repo, trPath, "shared-idle");
+      const scratchPath = join(dir, "audit-todo.md");
+      writeRows(trPath, [{ type: "user", message: { role: "user", content: "감사를 진행해 줘" } }]);
+      runHook("UserPromptSubmit", { prompt: "감사를 진행해 줘" });
+
+      // Write only an outside-repo scratch note, then run read-only shell commands across idle external commit.
+      writeFileSync(scratchPath, "todo\n");
+      const rows = [
+        { type: "user", message: { role: "user", content: "감사를 진행해 줘" } },
+        { type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id: "e1", name: "Edit", input: { file_path: scratchPath, old_string: "", new_string: "todo" } }] } },
+        { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "e1", content: "ok" }] } },
+      ];
+
+      commitExternal(repo);
+
+      runHook("PreToolUse", { tool_name: "Bash", tool_input: { command: "git status" } });
+      runHook("PostToolUse", { tool_name: "Bash", tool_input: { command: "git status" }, tool_response: "ok" });
+      rows.push(...bashPair("b1", "git status"));
+
+      runHook("PreToolUse", { tool_name: "Bash", tool_input: { command: "node --test" } });
+      runHook("PostToolUse", { tool_name: "Bash", tool_input: { command: "node --test" }, tool_response: PASS_OUTPUT });
+      rows.push(...bashPair("b2", "node --test"));
+
+      // Subsequent failing read command (PostToolUseFailure) + ls must not pull the earlier external commit into turnWrittenFiles.
+      runHook("PreToolUse", { tool_name: "Bash", tool_input: { command: "grep -n missing app.mjs" } });
+      runHook("PostToolUseFailure", { tool_name: "Bash", tool_input: { command: "grep -n missing app.mjs" }, error: "Exit code 1" });
+      rows.push(...bashPair("b3", "grep -n missing app.mjs", true));
+      writeRows(trPath, rows);
+
+      const gateText = callClaudeGate(repo, trPath, "shared-idle", runHook, {
+        modified_files: [scratchPath],
+        inspected_files: [],
+        verification_runs: [{ command: "node --test", outcome: "pass" }],
+        unverified_scope: ["없음"],
+        self_assessment: "감사 및 검증을 마쳤습니다.",
+      });
+      assert.match(gateText, /^\[검증 통과\]/, gateText);
+
+      const receiptRows = [
+        ...rows,
+        { type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id: "g1", name: "mcp__plugin_hstack_gate__verify_completion", input: {} }] } },
+        { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "g1", content: gateText }] } },
+        { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "감사 검증을 완료했습니다." }] } },
+      ];
+      writeRows(trPath, receiptRows);
+      assert.deepEqual(runHook("Stop", { stop_hook_active: false }), {});
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  }
+
+  // 2) This session's own shell commit inside PreToolUse..PostToolUse MUST still be caught and blocked.
+  {
+    const repo = initRepo("hstack-shared-own-commit-");
+    try {
+      const trPath = join(dir, "shared-own.jsonl");
+      const runHook = makeClaudeHooksRunner(repo, trPath, "shared-own");
+      writeRows(trPath, [{ type: "user", message: { role: "user", content: "코드를 고쳐 줘" } }]);
+      runHook("UserPromptSubmit", { prompt: "코드를 고쳐 줘" });
+
+      runHook("PreToolUse", { tool_name: "Bash", tool_input: { command: "sed -i 's/1/2/' app.mjs && git commit -qam own" } });
+      writeFileSync(join(repo, "app.mjs"), "export const x = 2;\n");
+      execFileSync("git", ["commit", "-qam", "own"], { cwd: repo });
+      runHook("PostToolUse", { tool_name: "Bash", tool_input: { command: "sed -i 's/1/2/' app.mjs && git commit -qam own" }, tool_response: "ok" });
+
+      writeRows(trPath, [
+        { type: "user", message: { role: "user", content: "코드를 고쳐 줘" } },
+        ...bashPair("b1", "sed -i 's/1/2/' app.mjs && git commit -qam own"),
+        { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "수정하고 커밋했습니다." }] } },
+      ]);
+      assert.equal(runHook("Stop", { stop_hook_active: false }).decision, "block");
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  }
+
+  // 3) Background shell execution taints head tracking and fails closed on subsequent commits.
+  {
+    const repo = initRepo("hstack-shared-bg-");
+    try {
+      const trPath = join(dir, "shared-bg.jsonl");
+      const runHook = makeClaudeHooksRunner(repo, trPath, "shared-bg");
+      writeRows(trPath, [{ type: "user", message: { role: "user", content: "작업을 확인해 줘" } }]);
+      runHook("UserPromptSubmit", { prompt: "작업을 확인해 줘" });
+
+      runHook("PreToolUse", { tool_name: "Bash", tool_input: { command: "sleep 0.1 & echo started" } });
+      runHook("PostToolUse", { tool_name: "Bash", tool_input: { command: "sleep 0.1 & echo started" }, tool_response: "started" });
+      commitExternal(repo);
+
+      writeRows(trPath, [
+        { type: "user", message: { role: "user", content: "작업을 확인해 줘" } },
+        ...bashPair("b1", "sleep 0.1 & echo started", false, { run_in_background: false }),
+        { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "작업을 확인했습니다." }] } },
+      ]);
+      assert.equal(runHook("Stop", { stop_hook_active: false }).decision, "block");
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  }
+
+  // 4) Missing PostToolUse leaves openExecCount > 0 and fails closed on commit.
+  {
+    const repo = initRepo("hstack-shared-open-");
+    try {
+      const trPath = join(dir, "shared-open.jsonl");
+      const runHook = makeClaudeHooksRunner(repo, trPath, "shared-open");
+      writeRows(trPath, [{ type: "user", message: { role: "user", content: "명령을 실행해 줘" } }]);
+      runHook("UserPromptSubmit", { prompt: "명령을 실행해 줘" });
+
+      runHook("PreToolUse", { tool_name: "Bash", tool_input: { command: "git status" } });
+      commitExternal(repo);
+
+      writeRows(trPath, [
+        { type: "user", message: { role: "user", content: "명령을 실행해 줘" } },
+        ...bashPair("b1", "git status"),
+        { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "확인을 마쳤습니다." }] } },
+      ]);
+      assert.equal(runHook("Stop", { stop_hook_active: false }).decision, "block");
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  }
+
+  // 5) Re-editing and committing after passing verify_completion still triggers sinceGate block.
+  {
+    const repo = initRepo("hstack-shared-postgate-");
+    try {
+      const trPath = join(dir, "shared-postgate.jsonl");
+      const runHook = makeClaudeHooksRunner(repo, trPath, "shared-postgate");
+      writeRows(trPath, [{ type: "user", message: { role: "user", content: "app.mjs를 수정해 줘" } }]);
+      runHook("UserPromptSubmit", { prompt: "app.mjs를 수정해 줘" });
+
+      runHook("PreToolUse", { tool_name: "Bash", tool_input: { command: "sed -i 's/1/2/' app.mjs" } });
+      writeFileSync(join(repo, "app.mjs"), "export const x = 2;\n");
+      runHook("PostToolUse", { tool_name: "Bash", tool_input: { command: "sed -i 's/1/2/' app.mjs" }, tool_response: "ok" });
+
+      runHook("PreToolUse", { tool_name: "Bash", tool_input: { command: "node --test" } });
+      runHook("PostToolUse", { tool_name: "Bash", tool_input: { command: "node --test" }, tool_response: PASS_OUTPUT });
+
+      const preGateRows = [
+        { type: "user", message: { role: "user", content: "app.mjs를 수정해 줘" } },
+        ...bashPair("b1", "sed -i 's/1/2/' app.mjs"),
+        ...bashPair("b2", "node --test"),
+      ];
+      writeRows(trPath, preGateRows);
+
+      const gateText = callClaudeGate(repo, trPath, "shared-postgate", runHook, {
+        modified_files: ["app.mjs"],
+        inspected_files: [],
+        verification_runs: [{ command: "node --test", outcome: "pass" }],
+        unverified_scope: ["없음"],
+        self_assessment: "수정을 검증했습니다.",
+      });
+      assert.match(gateText, /^\[검증 통과\]/, gateText);
+
+      runHook("PreToolUse", { tool_name: "Bash", tool_input: { command: "sed -i 's/2/3/' app.mjs && git commit -qam after-gate" } });
+      writeFileSync(join(repo, "app.mjs"), "export const x = 3;\n");
+      execFileSync("git", ["commit", "-qam", "after-gate"], { cwd: repo });
+      runHook("PostToolUse", { tool_name: "Bash", tool_input: { command: "sed -i 's/2/3/' app.mjs && git commit -qam after-gate" }, tool_response: "ok" });
+
+      writeRows(trPath, [
+        ...preGateRows,
+        { type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id: "g1", name: "mcp__plugin_hstack_gate__verify_completion", input: {} }] } },
+        { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "g1", content: gateText }] } },
+        ...bashPair("b3", "sed -i 's/2/3/' app.mjs && git commit -qam after-gate"),
+        { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "후속 수정을 커밋했습니다." }] } },
+      ]);
+      assert.equal(runHook("Stop", { stop_hook_active: false }).decision, "block");
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
   }
 });
