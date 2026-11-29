@@ -325,6 +325,8 @@ export function recordLanguageCanaryTurn({ conversationId, cwd, user, reply, req
   const classification = classifyCanaryTurn({ text: reply.content, userRequest: request }, config);
   if (!classification.applicable) return null;
   const filePath = resolveSessionStatePath(conversationId, dataDir);
+  // Only a drifting turn can require a handoff; read git (up to its 1.5s budget) before taking the session lock.
+  const gitLedger = classification.drift ? readGitLedger(cwd) : null;
   return withSessionLock(filePath, () => {
     const session = readSessionState(conversationId, dataDir) ?? {};
     if (Number.isSafeInteger(session.canaryTurn) && user.stepIndex <= session.canaryTurn) return null;
@@ -338,7 +340,7 @@ export function recordLanguageCanaryTurn({ conversationId, cwd, user, reply, req
     } else if (event === "handoff_required") {
       const pinOwner = `canary:${createHash("sha256").update(conversationId).digest("hex").slice(0, 24)}`;
       const { snapshot } = saveHandoffSnapshot({
-        conversationId, cwd, ledger, dataDir, pinOwner, gitLedger: readGitLedger(cwd),
+        conversationId, cwd, ledger, dataDir, pinOwner, gitLedger,
         input: {
           objective: "언어 이탈 이전 세션의 작업 상태 인계",
           remaining_tasks: ["새 세션에서 작업 목표와 미검증 항목을 재확인하세요."],

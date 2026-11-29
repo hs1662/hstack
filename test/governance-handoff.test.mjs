@@ -11,6 +11,8 @@ import {
   listHandoffSnapshots,
   loadHandoffSnapshot,
   readSessionState,
+  recordLanguageCanaryTurn,
+  resolveSessionStatePath,
   saveHandoffSnapshot,
   updateSessionPollutionState,
 } from "../scripts/governance/handoff-store.mjs";
@@ -219,6 +221,36 @@ describe("handoff-store workspace isolation, pruning, epistemic warnings, and st
       dataDir,
     });
     assert.equal(traversal.ok, false);
+  });
+
+  it("reads git for the canary handoff without holding the session lock", () => {
+    if (process.platform === "win32") return;
+    const cwd = createTempDir("hstack-canary-lock-cwd-");
+    const dataDir = createTempDir("hstack-canary-lock-data-");
+    const lockPath = `${resolveSessionStatePath("canary-lock", dataDir)}.lock`;
+    const logPath = join(createTempDir("hstack-canary-lock-log-"), "git.log");
+    const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    const fakeBin = createTempDir("hstack-canary-lock-bin-");
+    writeFileSync(
+      join(fakeBin, "git"),
+      `#!/bin/sh\nif [ -e "${lockPath}" ]; then echo locked >> "${logPath}"; else echo free >> "${logPath}"; fi\nexec "${realGit}" "$@"\n`,
+      { mode: 0o755 },
+    );
+    const drift = "The next step is to compare the two files and check whether the missing value can be restored.";
+    const prevPath = process.env.PATH;
+    process.env.PATH = `${fakeBin}:${prevPath}`;
+    const messages = [];
+    try {
+      for (let stepIndex = 1; stepIndex <= 4; stepIndex += 1) {
+        messages.push(recordLanguageCanaryTurn({ conversationId: "canary-lock", cwd, dataDir, user: { stepIndex }, reply: { content: drift }, request: "" }));
+      }
+    } finally {
+      process.env.PATH = prevPath;
+    }
+    assert.match(messages.at(-1), /handoff_required/);
+    const calls = readFileSync(logPath, "utf8").trim().split("\n");
+    assert.ok(calls.length > 0);
+    assert.deepEqual([...new Set(calls)], ["free"]);
   });
 });
 
