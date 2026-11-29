@@ -201,4 +201,20 @@ describe("regression: Claude Code UI tool inputs in PreToolUse", () => {
     ]);
     assert.equal(decidePreToolUseAction(koreanOptions, []).action, "allow");
   });
+
+  it("checks the activeForm spinner text of TodoWrite items and TaskCreate or TaskUpdate", () => {
+    for (const [toolName, toolInput] of [
+      ["TodoWrite", { todos: [{ content: "테스트를 실행한다", status: "in_progress", activeForm: "Running the full test suite now" }] }],
+      ["TaskCreate", { subject: "파서 수정", description: "파서 충돌을 고친다", activeForm: "Fixing the parser crash" }],
+      ["TaskUpdate", { taskId: "1", status: "in_progress", activeForm: "Fixing the parser crash" }],
+    ]) {
+      assert.equal(decidePreToolUseAction(claudeToolCall(toolName, toolInput), []).action, "deny", `expected deny for ${toolName}`);
+    }
+    for (const [toolName, toolInput] of [
+      ["TodoWrite", { todos: [{ content: "테스트를 실행한다", status: "in_progress", activeForm: "전체 테스트를 실행하는 중" }] }],
+      ["TaskCreate", { subject: "파서 수정", description: "파서 충돌을 고친다", activeForm: "파서 충돌을 고치는 중" }],
+    ]) {
+      assert.equal(decidePreToolUseAction(claudeToolCall(toolName, toolInput), []).action, "allow", `expected allow for ${toolName}`);
+    }
+  });
 });

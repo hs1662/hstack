@@ -66,10 +66,12 @@ export function extractUiTextsFromToolCall(toolCall) {
       const item = asObject(rawItem);
       if (item) {
         pushIfString(item.title ?? item.content ?? item.step ?? item.subject);
+        pushIfString(item.activeForm);
       }
     }
   } else if (name === "task_create" || name === "task_update") {
     pushIfString(args.subject ?? args.title);
+    pushIfString(args.activeForm);
   } else if (name === "ask_question") {
     for (const rawQ of asArray(args.questions) ?? []) {
       const q = asObject(rawQ);
