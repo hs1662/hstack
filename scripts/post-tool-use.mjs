@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Closes a ham oracle measurement with the success or failure the host reports. The output body is never read.
 import { resolveEffectiveConversationKey } from "./governance/handoff-store.mjs";
+import { recordShellTreeAfter } from "./governance/shell-tree.mjs";
 import { treeOid } from "./ham/receipt.mjs";
 import { latestPlan, recordOracleEnd } from "./ham/runs.mjs";
 import { isDirectExecution, parseHookPayload, resolvePluginDataDir, runHookCli } from "./hook-io.mjs";
@@ -20,19 +21,26 @@ export function recordHamOracleEnd({ conversationId = "", cwd = "", toolUseId = 
   }
 }
 
+// Closes the tree measurement PreToolUse opened for this call, whether the call passed or failed.
+export function recordShellTreeEnd({ conversationId = "", cwd = "", toolUseId = "", unmeasurable = false, dataDir = resolvePluginDataDir() }) {
+  if (!cwd) return false;
+  return recordShellTreeAfter({ dataDir, conversationKey: resolveEffectiveConversationKey(conversationId, cwd), toolUseId, cwd, unmeasurable });
+}
+
 // Agy PostToolUse: `error` is present when the tool failed.
 export function handlePostToolUse(stdinText, options = {}) {
   const payload = parseHookPayload(stdinText, "PostToolUse");
   const toolCall = payload?.toolCall;
   if (!payload || toolCall?.name !== "run_command") return {};
   const error = payload.error ?? payload.raw?.error;
-  recordHamOracleEnd({
+  const call = {
     conversationId: typeof payload.conversationId === "string" ? payload.conversationId : "",
     cwd: typeof payload.cwd === "string" ? payload.cwd : "",
     toolUseId: toolCall.id ?? "",
-    ok: !(typeof error === "string" ? error.trim() : error),
     ...(options.dataDir ? { dataDir: options.dataDir } : {}),
-  });
+  };
+  recordHamOracleEnd({ ...call, ok: !(typeof error === "string" ? error.trim() : error) });
+  recordShellTreeEnd(call);
   return {};
 }
 

@@ -5,24 +5,28 @@ import { mkdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync
 import { isAbsolute, join } from "node:path";
 import { covers } from "../graph/admission.mjs";
 import { assertLocalFs } from "../graph/fs-guard.mjs";
+import { getBlob } from "../graph/gc.mjs";
+import { acceptedRef } from "../graph/worktree.mjs";
 import { DEFAULT_SENSITIVE_PATTERNS } from "../governance/constants.mjs";
 import { readFactLedger, readGitLedger } from "../governance/fact-ledger.mjs";
-import { mergeShellWrittenFiles, resolveEffectiveConversationKey } from "../governance/handoff-store.mjs";
+import { mergeShellWrittenFiles, resolveEffectiveConversationKey, withSessionLock } from "../governance/handoff-store.mjs";
 import { resolvePluginDataDir } from "../hook-io.mjs";
 import { getHostCapabilities } from "../host/host-adapter.mjs";
-import { oracleDigest, treeOid } from "./receipt.mjs";
+import { decideRound, summarizeRound } from "./converge.mjs";
+import { oracleDigest, readPlanRun, treeOid } from "./receipt.mjs";
 import { appendRun, planDir, readPlan, readRuns } from "./runs.mjs";
 import { commandLine, decideTier, oracleKey, parseQuark, toGraphSpec } from "./tier.mjs";
 
 export const MAX_PLANS_PER_TURN = 3;
 export const MAX_RESPONSE_BYTES = 2048;
-const ARG_KEYS = new Set(["action", "quark", "unit"]);
+const MAX_CONVERGENCES_PER_TURN = 4;
+const ACTION_KEYS = new Map([["plan", "quark"], ["pin", "unit"], ["converge", "run_id"]]);
 export const MAX_PINS_PER_UNIT = 2;
 const TIER_NEXT = {
   0: "파일을 바꾸지 않는 작업입니다. 평소처럼 답합니다.",
   1: "고친 뒤 위 명령 줄을 그대로 실행하고 verify_completion을 부릅니다.",
   2: "테스트를 먼저 쓰고 위 명령 줄로 실패를 본 뒤 구현합니다.",
-  3: "hstack-graph 스킬의 v2 쓰기 절차로 graphSpecPath의 명세를 컴파일합니다.",
+  3: "hstack-graph 스킬의 v2 쓰기 절차로 graph compile --run <runId> --spec <graphSpecPath>를 사용합니다.",
 };
 
 const bytes = (text) => Buffer.byteLength(text, "utf8");
@@ -97,6 +101,15 @@ function sessionTurn(session, dataDir) {
   return { gitLedger, root, conversationKey, turn: ledger.turnStartStepIndex, wroteBeforePlan: Boolean(undiffable) || repoWrites.length > 0 };
 }
 
+// A tree that cannot be measured leaves the plan without a base, so its receipt is an error instead of a pass.
+function measurableTree(root) {
+  try {
+    return treeOid(root);
+  } catch {
+    return null;
+  }
+}
+
 function pinUnit(dataDir, plan, unit) {
   const tree = treeOid(plan.root);
   appendRun(dataDir, plan.conversationKey, { kind: "pin", planId: plan.planId, unit: unit.id, oracleKey: oracleKey(unit), tree,
@@ -106,12 +119,14 @@ function pinUnit(dataDir, plan, unit) {
 async function plan(args, ctx, { dataDir, host }) {
   const parsed = parseQuark(args.quark);
   if (parsed.errors.length > 0) return respond("HAM-PLAN v1 error=ERR_HAM_SCHEMA", parsed.errors.map((e) => `- ${e}`));
+  const planPath = join(planDir(dataDir, ctx.conversationKey), `${ctx.turn}.json`);
+  const observed = await observe(parsed.quark, { root: ctx.root, gitLedger: ctx.gitLedger, host });
+  return withSessionLock(planPath, () => storePlan(parsed, ctx, dataDir, planPath, observed));
+}
+
+function storePlan(parsed, ctx, dataDir, planPath, observed) {
   const { gitLedger, root, conversationKey, turn } = ctx;
   const dir = planDir(dataDir, conversationKey);
-  const planPath = join(dir, `${turn}.json`);
-  const observed = await observe(parsed.quark, { root, gitLedger, host });
-
-  // No await from here to the plan write: parallel calls in one server cannot read the same attempt count.
   const previous = readJson(planPath);
   // A receipt cannot vouch for what the turn changed before its base tree, so such a turn keeps the transcript checks.
   if (!previous && ctx.wroteBeforePlan) {
@@ -129,8 +144,9 @@ async function plan(args, ctx, { dataDir, host }) {
   const receiptLocked = Boolean(previous?.receiptLocked) || decided.tier === 1 || decided.tier === 2;
   const decision = receiptLocked && decided.tier === 3 ? { ...decided, tier: 2, reasons: ["receiptLocked", ...decided.reasons] } : decided;
   mkdirSync(dir, { recursive: true });
-  let graphSpecPath = null;
+  let runId = null, graphSpecPath = null;
   if (decision.tier === 3) {
+    runId = `ham-${planId.slice(3)}${attempts ? `-p${attempts + 1}` : ""}`;
     graphSpecPath = join(dir, `${turn}.graph.json`);
     writeJsonAtomic(graphSpecPath, toGraphSpec(parsed.quark));
   }
@@ -139,8 +155,10 @@ async function plan(args, ctx, { dataDir, host }) {
   const record = {
     v: 1, planId, conversationKey, turnStartStepIndex: turn, attempts: attempts + 1, tier: decision.tier,
     reasons: decision.reasons, receiptLocked, root: previous?.root ?? root, head: previous ? previous.head : gitLedger.gitHead || null,
-    baseTree: previous ? previous.baseTree : gitLedger.gitRoot ? treeOid(root) : null,
+    baseTree: previous ? previous.baseTree : gitLedger.gitRoot ? measurableTree(root) : null,
     observed, metrics: decision.metrics, quark: parsed.quark, oracles, graphSpecPath, plannedAt: new Date().toISOString(),
+    ...(runId && { runId }),
+    ...((runId || previous?.rounds) && { rounds: previous?.rounds ?? [] }),
   };
   writeJsonAtomic(planPath, record);
   // Tier 1 has no failing-first step, so its oracles are pinned with the plan. An oracle pinned earlier in the turn keeps
@@ -154,7 +172,7 @@ async function plan(args, ctx, { dataDir, host }) {
 
   return respond(`HAM-PLAN v1 tier=${decision.tier} plan=${planId} budget=${attempts + 1}/${MAX_PLANS_PER_TURN}`, [
     `- 근거: ${decision.reasons.join(", ")}`,
-    ...(graphSpecPath ? [`- graphSpecPath: ${graphSpecPath}`] : []),
+    ...(graphSpecPath ? [`- runId: ${runId}`, `- graphSpecPath: ${graphSpecPath}`] : []),
     `- 다음: ${TIER_NEXT[decision.tier]}`,
     ...oracles.map((o) => `- 오라클 ${o.unit}: ${o.commandLine}`),
   ]);
@@ -184,14 +202,60 @@ function pin(args, ctx, { dataDir }) {
   ]);
 }
 
+async function measuredRound(plan) {
+  const { root, state } = await readPlanRun(plan);
+  const round = summarizeRound(state);
+  const blob = async uri => JSON.parse(await getBlob(root, uri));
+  for (const item of [...round.repairable, ...round.terminal]) {
+    const node = state.nodes[state.logicalOutputMap[item.logicalId]];
+    // Integration failure receipts identify the blamed probe, not necessarily the original batch gate.
+    const receipt = node.receiptUri ? await blob(node.receiptUri) : null;
+    const log = receipt?.measuredUri ? (await blob(receipt.measuredUri)).first :
+      node.attempt?.gateLogUri ? await blob(node.attempt.gateLogUri) : null;
+    if (log) Object.assign(item, { exitCode: log.exitCode ?? null, signal: log.signal ?? null, timedOut: log.timedOut ?? null });
+  }
+  return { ...round, runId: plan.runId };
+}
+
+function checkConvergence(record, runId) {
+  if (record?.tier !== 3 || record.receiptLocked) return respond("HAM-PLAN v1 error=ERR_HAM_NO_TIER3_PLAN", ["- 이 턴에 Tier 3 계획이 없습니다."]);
+  if (record.runId !== runId) return respond("HAM-PLAN v1 error=ERR_HAM_RUN_ID", ["- 이 턴의 계획이 발급한 runId를 씁니다."]);
+  if (record.rounds.length >= MAX_CONVERGENCES_PER_TURN) return respond("HAM-PLAN v1 error=ERR_HAM_BUDGET", ["- 이 턴의 수렴 판정 4회를 다 썼습니다."]);
+  return null;
+}
+
+async function converge(runId, ctx, dataDir) {
+  const path = join(planDir(dataDir, ctx.conversationKey), `${ctx.turn}.json`);
+  const record = readJson(path);
+  const error = checkConvergence(record, runId);
+  if (error) return error;
+  let round;
+  try { round = await measuredRound(record); }
+  catch { return respond("HAM-PLAN v1 error=ERR_HAM_RUN_STATE", ["- 이 계획의 그래프 Run 상태나 측정 기록을 읽을 수 없습니다."]); }
+  // Recheck after async WAL/CAS I/O: parallel converges and replans share one turn budget.
+  return withSessionLock(path, () => {
+    const current = readJson(path);
+    const error = checkConvergence(current, runId);
+    if (error) return error;
+    current.rounds.push(round);
+    const history = current.rounds.filter(r => r.runId === runId);
+    const { decision, reason, units } = decideRound(history);
+    writeJsonAtomic(path, current);
+    const detail = reason ? ` reason=${reason}` : units ? ` units=${units.join(",")}` : "";
+    return respond(`HAM-PLAN v1 tier=3 plan=${current.planId} decision=${decision} round=${history.length - 1} V=${round.v}${detail}`,
+      decision === "stop" ? [`- 보존 참조: ${acceptedRef(runId)}`] : []);
+  });
+}
+
 export async function runHamPlan({ args, session, dataDir = resolvePluginDataDir(), host }) {
-  const unknown = Object.keys(args ?? {}).filter((key) => !ARG_KEYS.has(key));
   const action = args?.action;
-  if (unknown.length > 0 || !["plan", "pin"].includes(action) || (action === "pin" && args.quark !== undefined) ||
-      (action === "plan" && args.unit !== undefined) || (args.unit !== undefined && typeof args.unit !== "string")) {
-    return respond("HAM-PLAN v1 error=ERR_HAM_ARGS", ["- action은 plan(quark) 또는 pin(unit 선택)이어야 합니다."]);
+  if (!ACTION_KEYS.has(action) || Object.keys(args).some(key => key !== "action" && key !== ACTION_KEYS.get(action)) ||
+      (action === "converge" && (typeof args.run_id !== "string" || !args.run_id)) ||
+      (action === "pin" && args.unit !== undefined && typeof args.unit !== "string")) {
+    return respond("HAM-PLAN v1 error=ERR_HAM_ARGS", ["- plan(quark), pin(unit 선택), converge(run_id) 중 하나를 지정합니다."]);
   }
   const ctx = sessionTurn(session, dataDir);
   if (ctx.error) return ctx.error;
+  if (action === "converge") return converge(args.run_id, ctx, dataDir);
   return action === "plan" ? plan(args, ctx, { dataDir, host }) : pin(args, ctx, { dataDir });
 }

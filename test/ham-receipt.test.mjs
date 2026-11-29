@@ -306,3 +306,31 @@ test("under a passing receipt, an edit the transcript recorded must still be rep
     unverified_scope: [], self_assessment: "계획한 단위를 고치고 오라클을 확인했습니다." });
   assert.equal(reported.split("\n")[1], "[완료 검증 통과]");
 });
+
+test("a work tree holding a nested repository cannot produce a passing receipt", async (t) => {
+  const r = repo(t);
+  const nested = join(r.root, "vendor");
+  mkdirSync(nested);
+  const sh = (...args) => execFileSync("git", ["-C", nested, ...args], { stdio: "ignore" });
+  sh("init", "-q");
+  writeFileSync(join(nested, "lib.mjs"), "export const y = 1;\n");
+  sh("add", ".");
+  sh("-c", "user.email=t@e.com", "-c", "user.name=t", "commit", "-qm", "nested");
+  await r.callTool("ham_plan", { action: "plan", quark: { goal: "x", units: [unit] } });
+  r.edit("src/api.mjs", "export const x = 2;\n");
+  r.oracle(true, "n1");
+  writeFileSync(join(nested, "lib.mjs"), "export const y = 9;\n");
+  assert.match((await r.verify()).split("\n")[0], /^HSTACK-RECEIPT v1 RECEIPT_ERROR /);
+});
+
+test("a tracked oracle file that an ignore rule matches cannot be weakened under a passing receipt", async (t) => {
+  for (const rule of [".gitignore", ".git/info/exclude"]) {
+    const r = repo(t);
+    writeFileSync(join(r.root, rule), "test/\n");
+    await r.callTool("ham_plan", { action: "plan", quark: { goal: "x", units: [unit] } });
+    r.edit("src/api.mjs", "export const x = 2;\n");
+    writeFileSync(join(r.root, "test/api.test.mjs"), "// weakened\n");
+    r.oracle(true, "i1");
+    assert.match((await r.verify()).split("\n")[0], /^HSTACK-RECEIPT v1 ORACLE_MUTATED /, rule);
+  }
+});

@@ -76,3 +76,4 @@ graph land --run R --op-id land-5 --allow partial,dirty-nonoverlap
 2. compile 전에 직접 점검한다. f ≥ 0.65, d < 1.2(엄격 부등호), 추정 총 15분 이상, 독립 노드 3개 이상, `readConcurrency` ≥ 2.
 3. 기준을 못 넘으면 최대 두 번 다시 나눈다. 그때마다 새 runId `<base>-p<k>`를 쓴다.
 4. 그래도 안 되면 한 세션에서 순차 처리한다.
+5. ham-mode의 Tier 3에서 통합이 `idle`이고 Run이 `completed`가 아니면 `ham_plan(converge)`를 부른다.

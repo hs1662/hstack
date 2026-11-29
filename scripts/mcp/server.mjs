@@ -173,13 +173,14 @@ const pathList = (description) => ({ type: "array", items: { type: "string" }, d
 export function buildHamPlanTool() {
   return {
     name: "ham_plan",
-    description: "ham-mode 작업을 쿼크로 나눠 받아 티어를 계산하고 이 턴의 계획으로 저장합니다. 명령은 실행하지 않습니다.",
+    description: "ham-mode 계획을 저장하고 오라클을 고정하거나 Tier 3 Run의 수리 여부를 판정합니다. 오라클 명령은 실행하지 않습니다.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       required: ["action"],
       properties: {
-        action: { type: "string", enum: ["plan", "pin"], description: "plan은 quark로 계획을 세웁니다. pin은 Tier 2 계획의 오라클 테스트를 지금 상태로 고정합니다." },
+        action: { type: "string", enum: ["plan", "pin", "converge"], description: "plan은 quark로 계획을 세우고 pin은 Tier 2 오라클을 고정합니다. converge는 Tier 3 Run을 직접 읽어 land, repair, stop을 판정합니다(턴당 4회)." },
+        run_id: { type: "string", description: "converge에 필요한 이 턴의 runId입니다. Tier 3 계획이 알려 준 값을 그대로 씁니다." },
         unit: { type: "string", description: "pin에서 고정할 단위 id입니다. 생략하면 오라클이 있는 단위를 모두 고정합니다." },
         quark: {
           type: "object",
@@ -452,6 +453,13 @@ export function createMcpServerHandler(options = {}) {
 
     // A turn with a ham plan is judged by its receipt only, so dropping arguments cannot reach the transcript checks.
     const receipt = computeTurnReceipt({ dataDir: dataDir ?? resolvePluginDataDir(), conversationKey, turn: ledger.turnStartStepIndex });
+    const finish = result => finishVerifyCompletion(result, { publicArgs, ledger, gitLedger, testInfra, cwd, governanceConfig,
+      auditEscalation, pollutionAlert, conversationKey, conversationId, ledgerScanMs, gitScanMs });
+    return receipt instanceof Promise ? receipt.then(finish) : finish(receipt);
+  }
+
+  function finishVerifyCompletion(receipt, { publicArgs, ledger, gitLedger, testInfra, cwd, governanceConfig,
+    auditEscalation, pollutionAlert, conversationKey, conversationId, ledgerScanMs, gitScanMs }) {
     const decision = decideGate(publicArgs, {
       ledger,
       gitLedger,
@@ -747,7 +755,13 @@ export function createMcpServerHandler(options = {}) {
 
       if (toolName === "verify_completion") {
         try {
-          return makeRpcResult(id, handleVerifyCompletion(args));
+          const result = handleVerifyCompletion(args);
+          // Only the Tier 3 receipt path is asynchronous. Never turn its gate error into a passing skip.
+          if (result instanceof Promise) return result.then(value => makeRpcResult(id, value)).catch(err => {
+            process.stderr.write(`[hstack-gate] run receipt error: ${err?.message ?? String(err)}\n`);
+            return makeRpcResult(id, { content: [{ type: "text", text: "HSTACK-RECEIPT v1 RECEIPT_ERROR -\n[검증 반려]\nRun 영수증을 확인할 수 없습니다." }], isError: false });
+          });
+          return makeRpcResult(id, result);
         } catch (err) {
           const errorMessage = err?.message ?? String(err);
           process.stderr.write(`[hstack-gate] verify_completion error: ${errorMessage}\n`);
@@ -817,7 +831,7 @@ export function startMcpStdioServer(options = {}) {
       pending = pending.then(() => process.stdout.write(`${JSON.stringify(makeRpcError(null, -32700, "Parse error"))}\n`));
       return;
     }
-    // ham_plan answers asynchronously; the chain keeps responses in request order.
+    // Graph tools read the WAL asynchronously; the chain keeps responses in request order.
     const response = handleMessage(parsed);
     pending = pending.then(() => response).then((value) => {
       if (value !== null) {

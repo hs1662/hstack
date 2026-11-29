@@ -18,6 +18,7 @@ import {
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { resolvePluginDataDir } from "../hook-io.mjs";
+import { unchangedShellCallIds } from "./shell-tree.mjs";
 import { classifyCanaryTurn, createCanaryState, transitionCanary } from "./language-canary.mjs";
 import {
   DEFAULT_POLLUTION_THRESHOLDS,
@@ -844,10 +845,14 @@ export function mergeShellWrittenFiles(ledger, { conversationKey, cwd, dirtyFile
   if (ledger.sessionRole !== "main" || shellExecs.length === 0 || !cwd) {
     return false;
   }
-  const riskyShellExecs = shellExecs.filter(isRiskyShellExec);
+  // A risky call whose tree and HEAD were measured equal before and after it changed nothing; unmeasured calls stay writers.
+  const measuredRoot = shellExecs.some((exec) => isRiskyShellExec(exec) && exec.toolUseId) ? resolveGitRootFast(cwd) : null;
+  const unchangedIds = measuredRoot ? unchangedShellCallIds(dataDir, conversationKey, measuredRoot) : new Set();
+  const isWriterExec = (exec) => isRiskyShellExec(exec) && !unchangedIds.has(exec.toolUseId);
+  const riskyShellExecs = shellExecs.filter(isWriterExec);
   // Date a change at the last command that could have made it: a writer, else a read-only-looking command, else a check.
   const datingStep = (execs) =>
-    (execs.findLast(isRiskyShellExec) ?? execs.findLast((exec) => exec.kind === "read_only") ?? execs.at(-1)).stepIndex;
+    (execs.findLast(isWriterExec) ?? execs.findLast((exec) => exec.kind === "read_only") ?? execs.at(-1)).stepIndex;
   const riskyStep = riskyShellExecs.at(-1)?.stepIndex ?? -1;
   const record = (relPath, step) => {
     ledger.turnWrittenFiles.add(relPath);
@@ -932,10 +937,10 @@ export function mergeShellWrittenFiles(ledger, { conversationKey, cwd, dirtyFile
     return true;
   }
   const postGateShell = activeGate ? shellExecs.filter((exec) => exec.stepIndex > lastGateStep) : [];
-  const postGateWriter = postGateShell.some(isRiskyShellExec);
+  const postGateWriter = postGateShell.some(isWriterExec);
   const toolWroteAfterGate = (relPath) => (ledger.turnToolWriteSteps.get(relPath) ?? -1) > lastGateStep;
   const preGateShell = postGateShell.length > 0 ? shellExecs.filter((exec) => exec.stepIndex < lastGateStep) : shellExecs;
-  const preGateKeepsToolDate = (relPath) => !preGateShell.some(isRiskyShellExec) && ledger.turnWrittenFiles.has(relPath);
+  const preGateKeepsToolDate = (relPath) => !preGateShell.some(isWriterExec) && ledger.turnWrittenFiles.has(relPath);
 
   const statFreshnessMs = (gitRoot, relPath) => {
     try {
@@ -1042,7 +1047,7 @@ export function mergeShellWrittenFiles(ledger, { conversationKey, cwd, dirtyFile
     }
     const alreadyTrackedByTool = preGateKeepsToolDate(relPath);
     ledger.turnWrittenFiles.add(relPath);
-    if (!alreadyTrackedByTool && (preGateShell.some(isRiskyShellExec) || sinceTurn.has(relPath))) {
+    if (!alreadyTrackedByTool && (preGateShell.some(isWriterExec) || sinceTurn.has(relPath))) {
       const preStep = preGateShell.length > 0 ? datingStep(preGateShell) : ledger.turnStartStepIndex;
       ledger.lastWriteStepIndex = Math.max(ledger.lastWriteStepIndex, preStep);
     }
@@ -1185,7 +1190,7 @@ export function mergeShellWrittenFiles(ledger, { conversationKey, cwd, dirtyFile
     }
   }
   if (lastGateStep !== -1 && !activeGate) {
-    const postMissingGateExec = shellExecs.findLast((exec) => exec.stepIndex > lastGateStep && isRiskyShellExec(exec));
+    const postMissingGateExec = shellExecs.findLast((exec) => exec.stepIndex > lastGateStep && isWriterExec(exec));
     if (postMissingGateExec) {
       ledger.lastWriteStepIndex = Math.max(ledger.lastWriteStepIndex, postMissingGateExec.stepIndex);
       ledger.lastCodeWriteStepIndex = Math.max(ledger.lastCodeWriteStepIndex, postMissingGateExec.stepIndex);

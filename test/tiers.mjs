@@ -40,7 +40,10 @@ export const FAST = [
   "graph-v2-claim.test.mjs",
   "graph-v2-schema.test.mjs",
   "graph-worktree.test.mjs",
+  "ham-converge-plan.test.mjs",
+  "ham-converge.test.mjs",
   "ham-detect.test.mjs",
+  "ham-graph-repair.test.mjs",
   "ham-plan.test.mjs",
   "ham-receipt.test.mjs",
   "ham-router.test.mjs",
@@ -48,6 +51,7 @@ export const FAST = [
   "ham-skill.test.mjs",
   "ham-tier.test.mjs",
   "host-mcp-session.test.mjs",
+  "shell-tree-gate.test.mjs",
   "tiers.test.mjs",
   "ui-extractor.test.mjs",
 ];

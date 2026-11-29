@@ -601,6 +601,14 @@ export function splitShellSegments(commandLine) {
   return splitShellChain(commandLine).map((seg) => seg.text);
 }
 
+// A command that can leave work running after it returns: its tree before and after says nothing about later changes.
+export function leavesDetachedShellWork(commandLine) {
+  if (typeof commandLine !== "string") {
+    return true;
+  }
+  return splitShellChain(commandLine).some((seg) => seg.op === "&") || /(?:^|[\s;|&(`])(?:nohup|setsid|disown)(?:\s|$)/.test(commandLine);
+}
+
 // Rejects background `&`, unquoted subshells/process substitutions `(`, `)`, `<(`, `>(`, and `nohup` wrappers
 // so strict read-only shell tracking never treats detached work as a synchronous idle jump.
 export function hasUnquotedBackgroundOrSubshell(commandLine) {
@@ -3101,6 +3109,7 @@ function scanTranscriptToLedger(filePath, cwd, gitRoot, onUserInput = null, turn
             const execCwd = extractCommandCwd(call, cwd);
             const entry = {
               stepIndex,
+              ...(typeof call?.id === "string" && call.id ? { toolUseId: call.id } : {}),
               command,
               execCwd,
               kind: classifyCommand(command),

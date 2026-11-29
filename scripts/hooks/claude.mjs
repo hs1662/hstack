@@ -7,7 +7,7 @@ import { isDirectExecution, parseHookPayload, resolvePluginDataDir, runHookCli, 
 import { formatHookResponse, normalizeHookEvent, resolveHostPaths } from "../host/host-adapter.mjs";
 import { claudeDeny } from "../host/hook-response.mjs";
 import { handlePostInvocation } from "../post-invocation.mjs";
-import { recordHamOracleEnd } from "../post-tool-use.mjs";
+import { recordHamOracleEnd, recordShellTreeEnd } from "../post-tool-use.mjs";
 import { handlePreToolGate } from "../pre-tool-gate.mjs";
 import { handlePreInvocation } from "../prompt-router.mjs";
 import { handleStop } from "../stop.mjs";
@@ -24,8 +24,10 @@ function evaluate(event) {
     case "PreToolUse": {
       if (!event.toolCall) return {};
       if (!PRE_TOOL_USE_UI_TOOLS.has(event.toolCall.name)) {
-        const res = handlePreToolGate(text);
-        if (res.decision !== "deny" && EXEC_TOOL_NAMES.has(event.toolCall.name) && event.cwd) {
+        let started = false;
+        const startExec = (res) => {
+          if (started || res.decision === "deny" || !EXEC_TOOL_NAMES.has(event.toolCall.name) || !event.cwd) return;
+          started = true;
           recordShellExecStart({
             conversationId: resolveEffectiveConversationKey(event.conversationId ?? "", event.cwd),
             cwd: event.cwd,
@@ -33,7 +35,9 @@ function evaluate(event) {
             rawToolName: event.raw?.tool_name ?? "",
             dataDir: resolvePluginDataDir(),
           });
-        }
+        };
+        const res = handlePreToolGate(text, { beforeShellTree: startExec });
+        startExec(res);
         return res;
       }
       const { ledger, steps } = readFactLedgerAndSteps(event.transcriptPath, event.cwd);
@@ -43,17 +47,23 @@ function evaluate(event) {
     case "PostToolUse":
     case "PostToolUseFailure": {
       if (event.toolCall && EXEC_TOOL_NAMES.has(event.toolCall.name) && event.cwd) {
-        // Claude reports a failed shell call as PostToolUseFailure; an interrupted call is not a pass either.
-        recordHamOracleEnd({
-          conversationId: event.conversationId ?? "", cwd: event.cwd, toolUseId: event.raw.tool_use_id ?? "",
-          ok: event.hookEventName === "PostToolUse" && event.raw.tool_response?.interrupted !== true,
-          dataDir: resolvePluginDataDir(),
-        });
+        // Exec bookkeeping runs before the tree measurements, so a slow measurement cannot time the hook out ahead of it.
         recordShellExecEnd({
           conversationId: resolveEffectiveConversationKey(event.conversationId ?? "", event.cwd),
           cwd: event.cwd,
           dataDir: resolvePluginDataDir(),
         });
+        const response = event.raw.tool_response;
+        // Ctrl+B fires PostToolUse while the command still runs, so neither its result nor the tree at this moment is final.
+        const backgrounded = Boolean(response?.backgroundTaskId || response?.backgroundedByUser);
+        // Claude reports a failed shell call as PostToolUseFailure; an interrupted call is not a pass either.
+        recordHamOracleEnd({
+          conversationId: event.conversationId ?? "", cwd: event.cwd, toolUseId: event.raw.tool_use_id ?? "",
+          ok: event.hookEventName === "PostToolUse" && response?.interrupted !== true && !backgrounded,
+          dataDir: resolvePluginDataDir(),
+        });
+        recordShellTreeEnd({ conversationId: event.conversationId ?? "", cwd: event.cwd, toolUseId: event.raw.tool_use_id ?? "",
+          unmeasurable: backgrounded, dataDir: resolvePluginDataDir() });
       }
       return {};
     }

@@ -62,6 +62,15 @@ test("an interrupted Claude run is not a pass, and an Agy error field marks a fa
   assert.deepEqual(f.runs().filter((r) => r.kind === "oracle_end").map((r) => r.ok), [false, false]);
 });
 
+test("a Claude oracle run the user sent to the background has not finished, so it is not a pass", (t) => {
+  const f = fixture(t);
+  for (const [id, response] of [["toolu_bg1", { backgroundTaskId: "bg_1" }], ["toolu_bg2", { backgroundedByUser: true }]]) {
+    f.claude("PreToolUse", { tool_name: "Bash", tool_input: { command }, tool_use_id: id });
+    f.claude("PostToolUse", { tool_name: "Bash", tool_input: { command }, tool_use_id: id, tool_response: response });
+  }
+  assert.deepEqual(f.runs().filter((r) => r.kind === "oracle_end").map((r) => r.ok), [false, false]);
+});
+
 
 test("an Agy oracle run pairs PreToolUse and PostToolUse by toolCall.id, and only from the repository root", (t) => {
   const f = fixture(t);

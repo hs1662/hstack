@@ -1,29 +1,81 @@
-// Completion receipts for plans of tier 1 and 2: git tree facts plus the hook-written run log.
+// Completion receipts combine git tree facts with hook-measured oracles or a Tier 3 graph run.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { covers } from "../graph/admission.mjs";
+import { delimiter, join } from "node:path";
+import { compileGraph, covers } from "../graph/admission.mjs";
 import { canonical } from "../graph/fingerprint.mjs";
+import { directory, optionalFile } from "../graph/gc.mjs";
+import { readState } from "../graph/wal-store.mjs";
 import { isExemptDocOrAssetPath } from "../governance/constants.mjs";
 import { readPlan, readRuns, safeSegment } from "./runs.mjs";
-import { oracleKey } from "./tier.mjs";
+import { oracleKey, toGraphSpec } from "./tier.mjs";
 
-const git = (root, args, env = process.env) =>
-  execFileSync("git", ["-C", root, ...args], { env, encoding: "utf8", timeout: 20_000, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+// Read the same WAL as `graph status`. A run compiled with a different spec cannot certify the turn
+// just by using its run ID. Repairs change physical IDs, but retain each logical unit's contract.
+export async function readPlanRun(plan, { withLanding = false } = {}) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(plan.runId ?? "")) throw new Error("계획에 유효한 Run ID가 없습니다.");
+  // The CLI loads ledger code that imports treeOid; a static CLI import deadlocks its top-level await.
+  const { resolveGraphPaths } = await import("../graph/cli.mjs");
+  const { root } = await resolveGraphPaths({ workspace: plan.root }, { cwd: plan.root, env: process.env });
+  // Landed is a WAL response, not a state field. Take its prefix before readState verifies the
+  // journal; ignore an uncommitted tail, just as the engine does. Never infer landing from HEAD.
+  let landing = null;
+  if (withLanding) {
+    const wal = await directory(root, ["runs", plan.runId, "wal"], false);
+    const bytes = wal && await optionalFile(join(wal, "events.jsonl"));
+    if (bytes) {
+      const lines = bytes.toString("utf8").split("\n");
+      lines.pop();
+      for (const line of lines.reverse()) {
+        const frame = JSON.parse(line);
+        if (frame.type === "Published" || frame.type === "PublishRepaired") break;
+        if (frame.type === "Landed") { landing = frame.body.response; break; }
+      }
+    }
+  }
+  const state = await readState(root, plan.runId);
+  if (!state || state.schemaVersion !== 2 || state.runId !== plan.runId || state.workspace !== plan.root) {
+    throw new Error("이 계획의 v2 Run을 찾지 못했습니다.");
+  }
+  const expected = compileGraph(toGraphSpec(plan.quark)).nodes;
+  if (Object.keys(state.logicalOutputMap).length !== expected.length || expected.some(unit => {
+    const node = state.nodes[state.logicalOutputMap[unit.id]];
+    return node?.logicalId !== unit.id || node.kind !== "write" || node.required === false ||
+      node.timeoutMs !== unit.timeoutMs || canonical([node.writeScope, node.gateArgv]) !== canonical([unit.writeScope, unit.gateArgv]) ||
+      canonical(node.dependsOn.map(id => state.nodes[id].logicalId).sort()) !== canonical(unit.dependsOn);
+  })) throw new Error("Run의 단위나 게이트가 이 턴의 계획과 다릅니다.");
+  return { root, state, landing };
+}
+
+const git = (root, args, env = process.env, timeout = 20_000, input = null) =>
+  execFileSync("git", ["-C", root, ...args], { env, encoding: "utf8", timeout, maxBuffer: 64 * 1024 * 1024,
+    ...(input === null ? { stdio: ["ignore", "pipe", "pipe"] } : { input, stdio: ["pipe", "pipe", "pipe"] }) });
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 
-// The tree as it is on disk, ignored files excluded, without touching the user's index or refs.
-export function treeOid(root) {
+// The tree as it is on disk, untracked ignored files excluded, without touching the user's index or refs.
+// keepObjects false hashes into a scratch object store, for callers that compare OIDs and never read the tree back.
+export function treeOid(root, { keepObjects = true, timeoutMs = 20_000 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "hstack-tree-"));
   try {
-    const index = join(dir, "index");
-    const real = git(root, ["rev-parse", "--path-format=absolute", "--git-path", "index"]).trim();
-    if (existsSync(real)) copyFileSync(real, index);
-    const env = { ...process.env, GIT_INDEX_FILE: index };
-    git(root, ["add", "-A", "--", "."], env);
-    return git(root, ["write-tree"], env).trim();
+    // An index that starts empty has no stat cache and no assume-unchanged or skip-worktree flag to hide content behind.
+    const env = { ...process.env, GIT_INDEX_FILE: join(dir, "index") };
+    if (!keepObjects) {
+      const inherited = process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES;
+      const objects = git(root, ["rev-parse", "--path-format=absolute", "--git-path", "objects"], process.env, timeoutMs).trim();
+      env.GIT_ALTERNATE_OBJECT_DIRECTORIES = [objects, ...(inherited ? [inherited] : [])].join(delimiter);
+      env.GIT_OBJECT_DIRECTORY = join(dir, "objects");
+      mkdirSync(env.GIT_OBJECT_DIRECTORY);
+    }
+    git(root, ["add", "-A", "--", "."], env, timeoutMs);
+    // An empty index makes add skip a tracked file that an ignore rule matches, yet git status still reports its changes.
+    const trackedIgnored = git(root, ["ls-files", "-z", "-ci", "--exclude-standard"], process.env, timeoutMs);
+    // update-index takes each name literally and skips a deleted one, where add -f reads globs and aborts on a missing path.
+    if (trackedIgnored) git(root, ["update-index", "--add", "--remove", "-z", "--stdin"], env, timeoutMs, trackedIgnored);
+    // Git records a submodule or nested repository as its HEAD commit only, so this tree cannot vouch for the files inside it.
+    if (/^160000 /m.test(git(root, ["ls-files", "-s"], env, timeoutMs))) throw new Error("work tree holds a nested repository the tree cannot measure");
+    return git(root, ["write-tree"], env, timeoutMs).trim();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -66,7 +118,7 @@ function oracleRuns(runs, key) {
 
 // Pure. plan: stored ham_plan record; runs: this plan's run lines; changed: paths changed since the plan's base tree;
 // digests: oracle digests at the current tree, by unit; tree: the current tree OID. Rows run top to bottom and the first match wins.
-export function judgeReceipt({ plan, runs, changed, digests, tree }) {
+export function judgeReceipt({ plan, runs, changed, digests, tree, run = null }) {
   const declared = plan.tier;
   const oracleScopes = plan.oracles.flatMap((o) => o.oracleScope);
   const writeScopes = plan.quark.units.flatMap((u) => u.writeScope);
@@ -76,7 +128,7 @@ export function judgeReceipt({ plan, runs, changed, digests, tree }) {
   // A green baseline must come before the plan's first write of any kind. The model picks oracle scopes, so no write can
   // be trusted to be "only a test"; the skill orders green units first instead.
   const firstWrite = runs.find((r) => r.kind === "write")?.line ?? Infinity;
-  const oracles = plan.oracles.map((o) => {
+  const oracles = (run ? [] : plan.oracles).map((o) => {
     const { pin, ends } = oracleRuns(runs, o.key);
     const passes = ends.filter((e) => e.ok);
     const post = passes.at(-1) ?? null;
@@ -89,6 +141,7 @@ export function judgeReceipt({ plan, runs, changed, digests, tree }) {
     };
   });
   const verdict = (() => {
+    if (run && (run.status !== "completed" || !run.accepted)) return "RUN_INCOMPLETE";
     if (oracles.some((o) => o.pinLine === null)) return "NOT_PINNED";
     if (oracles.some((o) => !o.post)) return "NO_RUN";
     if (oracles.some((o) => !o.latest.ok)) return "FAIL";
@@ -98,14 +151,14 @@ export function judgeReceipt({ plan, runs, changed, digests, tree }) {
     if (declared === 2 && oracles.some((o) => o.expect === "red" && !o.sawRed)) return "NO_RED";
     if (declared === 2 && oracles.some((o) => o.expect === "green" && !o.sawBaseline)) return "NO_BASELINE";
     if (changed.some((p) => !inScope([...writeScopes, ...oracleScopes], p))) return "SCOPE_DRIFT";
-    if (oracles.length === 0 && changed.some(isCode)) return "NO_ORACLE";
+    if (!run && oracles.length === 0 && changed.some(isCode)) return "NO_ORACLE";
     return "PASS";
   })();
   const scopeDrift = changed.filter((p) => !inScope([...writeScopes, ...oracleScopes], p));
   return {
     v: 1, kind: "hstack.receipt", planId: plan.planId, tier: { declared, observed }, changed, scopeDrift, lastWriteLine: lastWrite,
     oracles: oracles.map(({ unit, commandLine, expect, oracleDigest, pinLine, post }) => ({ unit, commandLine, expect, oracleDigest, pinLine, postLine: post?.line ?? null })),
-    verdict,
+    run, verdict,
   };
 }
 
@@ -114,24 +167,40 @@ export function sealReceipt(receipt) {
   return { ...body, digest: sha256(canonical(body)) };
 }
 
-// The receipt for this turn's plan, or null when the turn has no plan the receipt covers yet (tier 0 and 3).
-// Any failure to compute it is a verdict, never a silent fall back to the transcript checks.
+// Keep the non-graph gate synchronous. Only Tier 3 waits for the authenticated WAL/CAS read.
+// Any failure to compute a receipt is a rejection, never a fallback to transcript checks.
 export function computeTurnReceipt({ dataDir, conversationKey, turn }) {
   const plan = readPlan(dataDir, conversationKey, turn);
-  if (!plan || !(plan.receiptLocked || plan.tier === 1 || plan.tier === 2)) return null;
-  try {
+  if (!plan || (!plan.receiptLocked && ![1, 2, 3].includes(plan.tier))) return null;
+  const onError = error => ({ v: 1, kind: "hstack.receipt", planId: plan.planId, verdict: "RECEIPT_ERROR",
+    error: String(error?.message ?? error), tier: { declared: plan.tier, observed: plan.tier }, digest: "" });
+  if (plan.tier === 3 && !plan.receiptLocked) {
+    return readPlanRun(plan, { withLanding: true }).then(({ state, landing }) => {
+      const current = readPlan(dataDir, conversationKey, turn);
+      if (current?.runId !== state.runId || current.tier !== 3 || current.receiptLocked) throw new Error("Run 조회 중 계획이 바뀌었습니다.");
+      const units = {};
+      for (const id of Object.values(state.logicalOutputMap)) {
+        const status = state.nodes[id].status;
+        units[status] = (units[status] ?? 0) + 1;
+      }
+      return issue({ id: state.runId, status: state.status, accepted: state.acceptedTip ?? null,
+        landed: landing?.newHead ?? null, mode: landing?.mode ?? null, units,
+        rounds: current.rounds.filter(r => r.runId === state.runId).length });
+    }).catch(onError);
+  }
+  try { return issue(null); } catch (error) { return onError(error); }
+
+  function issue(run) {
     if (!plan.baseTree) throw new Error("plan has no base tree");
     const tree = treeOid(plan.root);
     const runs = readRuns(dataDir, conversationKey).filter((r) => r.planId === plan.planId);
-    const digests = Object.fromEntries(plan.quark.units.filter((u) => u.gateArgv)
+    const digests = run ? {} : Object.fromEntries(plan.quark.units.filter((u) => u.gateArgv)
       .map((u) => [oracleKey(u), oracleDigest(plan.root, tree, u.gateArgv, u.oracleScope)]));
-    const receipt = sealReceipt({ ...judgeReceipt({ plan, runs, changed: changedPaths(plan.root, plan.baseTree, tree), digests, tree }),
+    const receipt = sealReceipt({ ...judgeReceipt({ plan, runs, changed: changedPaths(plan.root, plan.baseTree, tree), digests, tree, run }),
       base: { head: plan.head, tree: plan.baseTree }, tree });
     const dir = join(dataDir, "receipts", safeSegment(conversationKey));
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, `${receipt.digest}.json`), `${JSON.stringify(receipt, null, 2)}\n`, { flag: "w" });
     return receipt;
-  } catch (error) {
-    return { v: 1, kind: "hstack.receipt", planId: plan.planId, verdict: "RECEIPT_ERROR", error: String(error?.message ?? error), tier: { declared: plan.tier, observed: plan.tier }, digest: "" };
   }
 }

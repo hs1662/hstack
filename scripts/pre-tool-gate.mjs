@@ -29,6 +29,7 @@ import {
 import { detectDestructiveEdit, normalizeWriteOperations } from "./governance/destructive-edit.mjs";
 import {
   extractToolPaths,
+  leavesDetachedShellWork,
   normalizeWorkspacePath,
   readSessionRole,
   readTurnLedger,
@@ -40,6 +41,7 @@ import {
   isStrictlyReadOnlyShell,
   resolveEffectiveConversationKey,
 } from "./governance/handoff-store.mjs";
+import { recordShellTreeBefore } from "./governance/shell-tree.mjs";
 import { appendRun, latestPlan } from "./ham/runs.mjs";
 import {
   isDirectExecution,
@@ -465,6 +467,21 @@ function recordHamRun(toolCall, { payload, cwd, conversationId, options, result 
   } catch {}
 }
 
+// Measures the tree before a foreground shell call that could write, so the gate dates a change at the call that made it.
+function recordShellTreeStart(toolCall, { payload, cwd, conversationId, options }) {
+  const args = toolCall.args ?? {};
+  const rawToolName = payload.raw?.tool_name ?? "";
+  const command = typeof args.CommandLine === "string" ? args.CommandLine : typeof args.command === "string" ? args.command : "";
+  // Background and detached work can write after the call returns, and PowerShell detaches in ways no pattern here covers.
+  if (!cwd || !command || args.run_in_background === true || args.Wait === false || rawToolName === "PowerShell") return;
+  if (isStrictlyReadOnlyShell(toolCall, rawToolName) || leavesDetachedShellWork(command)) return;
+  const dataDir = options?.dataDir ?? resolvePluginDataDir();
+  // A command that names the record store could append its own after line, so it stays unmeasured.
+  if (command.includes("shell-trees") || command.includes(dataDir)) return;
+  recordShellTreeBefore({ dataDir, conversationKey: resolveEffectiveConversationKey(conversationId, cwd),
+    toolUseId: payload.raw?.tool_use_id ?? toolCall.id ?? "", cwd });
+}
+
 export function handlePreToolGate(stdinText, options = {}) {
   const payload = parseHookPayload(stdinText, "PreToolUse");
   const toolCall = payload?.toolCall ?? payload?.tool_call;
@@ -496,6 +513,11 @@ export function handlePreToolGate(stdinText, options = {}) {
       ? { decision: "deny", reason: READ_ONLY_ROLE_WRITE_DENY_REASON }
       : { decision: "allow" };
     recordHamRun(toolCall, { payload, cwd, conversationId, options, result });
+    // The host's exec bookkeeping runs first, so a slow tree measurement cannot time the hook out before it.
+    options.beforeShellTree?.(result);
+    if (sessionRole === "main" && EXEC_TOOL_NAMES.has(toolName)) {
+      recordShellTreeStart(toolCall, { payload, cwd, conversationId, options });
+    }
     return result;
   }
 
