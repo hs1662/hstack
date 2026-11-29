@@ -23,10 +23,12 @@ import {
   WORKER_ROLE_LABEL,
   WORKER_SESSION_MARKER,
   WRITE_TOOL_NAMES,
+  isExemptDocOrAssetPath,
   buildCircuitBreakerDenyReason,
 } from "./governance/constants.mjs";
 import { detectDestructiveEdit, normalizeWriteOperations } from "./governance/destructive-edit.mjs";
 import {
+  extractToolPaths,
   normalizeWorkspacePath,
   readSessionRole,
   readTurnLedger,
@@ -35,8 +37,10 @@ import {
 import {
   claimAutonomyTurnFlag,
   hasAutonomyTurnFlag,
+  isStrictlyReadOnlyShell,
   resolveEffectiveConversationKey,
 } from "./governance/handoff-store.mjs";
+import { appendRun, latestPlan } from "./ham/runs.mjs";
 import {
   isDirectExecution,
   parseHookPayload,
@@ -430,6 +434,37 @@ function handleWriteToolCircuitBreaker(toolCall, { cwd, transcriptPath, conversa
   };
 }
 
+// Feeds the ham receipt: a shell call whose command line equals a planned oracle is a measurement,
+// any other write is a write. Recording never changes the decision.
+function recordHamRun(toolCall, { payload, cwd, conversationId, options, result }) {
+  if (result.decision === "deny" || !cwd) return;
+  try {
+    const dataDir = options?.dataDir ?? resolvePluginDataDir();
+    const conversationKey = resolveEffectiveConversationKey(conversationId, cwd);
+    const plan = latestPlan(dataDir, conversationKey);
+    if (!plan?.root) return;
+    const args = toolCall.args ?? {};
+    if (WRITE_TOOL_NAMES.has(toolCall.name)) {
+      const paths = extractToolPaths(toolCall, cwd, plan.root).writePaths.filter((path) => !isExemptDocOrAssetPath(path));
+      if (paths.length > 0) appendRun(dataDir, conversationKey, { kind: "write", planId: plan.planId, paths: paths.slice(0, 32) });
+      return;
+    }
+    // Units may share one command line; a single run measures all of them.
+    const keys = EXEC_TOOL_NAMES.has(toolCall.name) ? plan.oracles.filter((o) => o.commandLine === args.CommandLine).map((o) => o.key) : [];
+    const background = args.run_in_background === true || args.Wait === false;
+    // Agy runs a command in its Cwd argument when one is given; only the repository root measures the planned tree.
+    const runCwd = typeof args.Cwd === "string" && args.Cwd ? args.Cwd : cwd;
+    let atRoot = false;
+    try { atRoot = realpathSync(runCwd) === plan.root; } catch {}
+    if (keys.length > 0 && !background && atRoot) {
+      const toolUseId = payload.raw?.tool_use_id ?? toolCall.id ?? "";
+      appendRun(dataDir, conversationKey, { kind: "oracle_start", planId: plan.planId, oracleKeys: keys, toolUseId: String(toolUseId) });
+    } else if (!isStrictlyReadOnlyShell(toolCall, payload.raw?.tool_name ?? "")) {
+      appendRun(dataDir, conversationKey, { kind: "write", planId: plan.planId, via: "shell" });
+    }
+  } catch {}
+}
+
 export function handlePreToolGate(stdinText, options = {}) {
   const payload = parseHookPayload(stdinText, "PreToolUse");
   const toolCall = payload?.toolCall ?? payload?.tool_call;
@@ -449,15 +484,19 @@ export function handlePreToolGate(stdinText, options = {}) {
   }
 
   if (WRITE_TOOL_NAMES.has(toolName)) {
-    return handleWriteToolCircuitBreaker(toolCall, { cwd, transcriptPath, conversationId, options });
+    const result = handleWriteToolCircuitBreaker(toolCall, { cwd, transcriptPath, conversationId, options });
+    recordHamRun(toolCall, { payload, cwd, conversationId, options, result });
+    return result;
   }
 
   // Test runners and npx run arbitrary code, so no command string proves a shell call read-only.
   if (EXEC_TOOL_NAMES.has(toolName) || MCP_VERIFICATION_TOOL_NAMES.has(toolName)) {
     const sessionRole = resolveSessionRole(transcriptPath, options);
-    return sessionRole === "auditor" || sessionRole === "challenger" || sessionRole === "unknown"
+    const result = sessionRole === "auditor" || sessionRole === "challenger" || sessionRole === "unknown"
       ? { decision: "deny", reason: READ_ONLY_ROLE_WRITE_DENY_REASON }
       : { decision: "allow" };
+    recordHamRun(toolCall, { payload, cwd, conversationId, options, result });
+    return result;
   }
 
   if (!HSTACK_MCP_TOOL_RE.test(toolName)) {

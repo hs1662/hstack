@@ -87,6 +87,10 @@ test("the quark schema rejects what the graph or the receipt cannot use", () => 
   assert.ok(errorsOf(quark([unit("api"), unit("api")])).length > 0, "duplicate id");
   assert.ok(errorsOf(quark([unit("api", { dependsOn: ["ghost"] })])).length > 0, "unknown dependency");
   assert.ok(errorsOf({ ...quark([unit("api")]), goal: "가".repeat(6000) }).length > 0, "over 16,384 bytes");
+  assert.ok(errorsOf(quark([unit("api", { oracleScope: ["test"] }), unit("cli")])).length > 0, "oracle scopes of two units overlap");
+  const shared = { gateArgv: ["node", "--test"], oracleScope: ["test"] };
+  assert.deepEqual(errorsOf(quark([unit("api", shared), unit("cli", shared)])), [], "one oracle shared by two units");
+  assert.ok(errorsOf(quark([unit("api", shared), unit("cli", { ...shared, expect: "green" })])).length > 0, "shared oracle, different expect");
   assert.deepEqual(errorsOf(quark([unit("api")])), []);
   assert.equal(parseQuark(quark([unit("api")])).quark.units[0].expect, "red");
 });

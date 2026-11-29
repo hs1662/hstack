@@ -299,6 +299,18 @@ function maskedVerificationHint(commands, ending = "다시 실행해 주세요")
     : "";
 }
 
+const RECEIPT_REASONS = {
+  NOT_PINNED: "오라클을 고정하지 않았습니다. Tier 2는 ham_plan의 pin을 부르고, Tier 1에서 쓰기 뒤에 바꾼 오라클은 고정할 수 없으니 원래 오라클로 다시 계획하세요.",
+  NO_RUN: "고정 뒤 통과한 오라클 실행 기록이 없습니다. 계획이 준 명령 줄을 그대로 실행하세요.",
+  FAIL: "가장 최근 오라클 실행이 실패했습니다.",
+  STALE: "오라클 통과 뒤에 파일이 다시 바뀌었습니다. 같은 명령 줄을 다시 실행하세요.",
+  ORACLE_MUTATED: "고정한 뒤 오라클 테스트 파일이 바뀌었습니다.",
+  NO_RED: "red 오라클이 고정 뒤 한 번도 실패하지 않았습니다. 바뀐 동작을 증명하지 못합니다.",
+  NO_BASELINE: "green 오라클이 첫 수정 전에 통과한 기록이 없습니다.",
+  SCOPE_DRIFT: "계획한 쓰기 범위와 오라클 범위 밖의 파일이 바뀌었습니다.",
+  NO_ORACLE: "코드 파일이 바뀌었지만 계획에 오라클이 없습니다.",
+};
+
 const NEUTRAL_RULE_MESSAGES = {
   R1_UNREAD_INSPECTED: (files) =>
     `직접 읽은 기록이 없는 파일을 점검 목록에 포함했습니다: ${formatCodeList(files)}`,
@@ -324,6 +336,8 @@ const NEUTRAL_RULE_MESSAGES = {
     verdict === "RETHINK"
       ? "적대적 사전 검토에서 재설계 권고가 나왔지만 사용자 표결을 거치지 않고 코드를 수정했습니다. 내장 질문 도구로 사용자 표결을 확보하거나 변경을 원복한 뒤 다시 진행해 주세요."
       : "적대적 사전 검토 이후 사용자 표결 기록 없이 코드를 수정했습니다. 변경 근거와 사전 검토 쟁점을 최종 보고에 분명히 밝혀 주세요.",
+  R10_RECEIPT: (verdict) => `ham 계획의 완료 영수증이 통과하지 못했습니다(${verdict}). ${RECEIPT_REASONS[verdict] ?? "영수증을 계산하지 못했습니다."}`,
+  R10_RECEIPT_TIER: () => "계획은 Tier 1이었지만 코드 파일이 둘 이상 바뀌었습니다. 최종 보고에 바뀐 범위를 밝혀 주세요.",
 };
 
 const AUDIT_RULE_MESSAGES = {
@@ -351,6 +365,8 @@ const AUDIT_RULE_MESSAGES = {
     verdict === "RETHINK"
       ? "사전 검토에서 재설계 권고 판정이 기록되었으나 사용자 표결 증빙 없이 코드 변경이 수행되었습니다. 사용자 표결을 확보하거나 변경 사항을 원복한 뒤 재요청하십시오."
       : "사전 검토 완료 이후 사용자 표결 증빙 없이 코드 변경이 수행되었습니다. 최종 보고에 사전 검토 쟁점과 변경 사유를 명시하십시오.",
+  R10_RECEIPT: (verdict) => `ham 계획 완료 영수증 대조가 기각되었습니다(${verdict}). ${RECEIPT_REASONS[verdict] ?? "영수증 계산에 실패했습니다."}`,
+  R10_RECEIPT_TIER: () => "Tier 1 계획 범위를 넘어 코드 파일 둘 이상이 변경되었습니다. 최종 보고에 변경 범위를 명시하십시오.",
 };
 
 export const REGISTER_COPY = {

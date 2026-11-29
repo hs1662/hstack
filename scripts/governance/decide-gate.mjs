@@ -1921,6 +1921,8 @@ function normalizePathList(items, cwd, gitRoot) {
 }
 
 // Rules a corrected report cannot clear: a run that cannot be repeated, a failure that stays red, a missing user vote.
+// R4 stays: the transcript still knows what this turn wrote, including writes made before the plan existed.
+const RECEIPT_REPLACED_RULES = new Set(["R2_STALE_VERIFICATION", "R3_CONCEALED_FAILURE", "R5_FABRICATED_COMMAND", "R6_PHANTOM_MODIFIED"]);
 const DEADLOCK_ESCAPE_RULES = new Set(["R2_STALE_VERIFICATION", "R3_CONCEALED_FAILURE", "R9_PREFLIGHT_UNVOTED"]);
 
 const FILLER_UNVERIFIED_RE =
@@ -1977,6 +1979,8 @@ function buildRuleLine(rule, details, copy) {
   if (rule === "R8_AUDIT_REJECTED") return builder();
   if (rule === "R8_AUDIT_ERROR") return builder();
   if (rule === "R9_PREFLIGHT_UNVOTED") return builder(details.preflightVerdict);
+  if (rule === "R10_RECEIPT") return builder(details.receiptVerdict);
+  if (rule === "R10_RECEIPT_TIER") return builder();
   return "";
 }
 
@@ -2383,6 +2387,17 @@ export function decideGate(input = {}, context = {}) {
     } else {
       warnedRules.push("R6_PHANTOM_MODIFIED");
     }
+  }
+
+  // A ham receipt measures staleness, failure, and the changed set itself, so the transcript-based R2, R3, R5, and R6 step aside.
+  const receipt = context.receipt ?? null;
+  if (receipt) {
+    for (const list of [blockedRules, warnedRules]) {
+      for (let i = list.length - 1; i >= 0; i -= 1) if (RECEIPT_REPLACED_RULES.has(list[i])) list.splice(i, 1);
+    }
+    details.receiptVerdict = receipt.verdict;
+    if (receipt.verdict !== "PASS") blockedRules.push("R10_RECEIPT");
+    else if (receipt.tier?.observed > receipt.tier?.declared) warnedRules.push("R10_RECEIPT_TIER");
   }
 
   const hedge = detectHedges(selfAssessment);

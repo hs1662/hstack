@@ -55,7 +55,8 @@ test("E9 schema errors return the error line and store nothing", async (t) => {
     assert.equal(text.split("\n")[0], "HAM-PLAN v1 error=ERR_HAM_SCHEMA", text);
   }
   assert.equal(existsSync(f.planDir), false);
-  assert.equal((await f.call({ action: "pin" })).split("\n")[0], "HAM-PLAN v1 error=ERR_HAM_ARGS");
+  assert.equal((await f.call({ action: "converge" })).split("\n")[0], "HAM-PLAN v1 error=ERR_HAM_ARGS");
+  assert.equal((await f.call({ action: "pin" })).split("\n")[0], "HAM-PLAN v1 error=ERR_HAM_NO_PLAN");
 });
 
 test("E11 the response stays under 2,048 bytes for sixteen long units", async (t) => {

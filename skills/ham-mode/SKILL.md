@@ -33,7 +33,7 @@ description: 프롬프트 한 마디로 작업을 나누고 실행 방식을 정
 ## 티어별 실행
 
 - 1: 고치고 명령 줄을 실행한 뒤 `verify_completion`을 부른다.
-- 2: `assumptions`를 먼저 확인한다. 테스트를 쓰고 `ham_plan`의 `pin`을 부른다. 명령 줄을 실행해 실패를 본다. 구현하고 같은 명령 줄을 다시 실행한다. `green` 단위는 고치기 전에 한 번 실행해 통과를 본다. 감사가 필요하다는 판정이 나오면 `hstack-auditor`를 부른다.
+- 2: `assumptions`를 먼저 확인한다. `green` 단위가 있으면 어떤 파일도 쓰기 전에 `pin`에 그 단위를 지정해 고정하고, 명령 줄을 실행해 통과를 본다. 그다음 `red` 단위마다 테스트를 쓰고 그 단위를 `pin`으로 고정한 뒤 명령 줄을 실행해 실패를 본다. 구현하고 모든 명령 줄을 다시 실행한다. 감사가 필요하다는 판정이 나오면 `hstack-auditor`를 부른다.
 - 3: 사용자에게 묻지 않고 `hstack-graph` 스킬의 v2 쓰기 절차를 따른다. 명세는 `ham_plan`이 준 파일을 쓴다. 작업자의 작업 디렉터리는 엔진이 준 `worktreePath`다. `integrate`가 `idle`을 내면 `ham_plan`의 `converge`를 부르고 그 결정을 따른다. 착륙은 `land --allow dirty-nonoverlap`으로 한다. 엔진 출력은 `error.code`만 읽고 생각 속에서 요약하지 않는다.
 
 ## 멈추는 조건

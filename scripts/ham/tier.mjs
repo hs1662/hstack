@@ -1,4 +1,5 @@
 // Pure quark validation and tier decision. Callers measure the repository and pass it in as `observed`.
+import { createHash } from "node:crypto";
 import { compileGraph, covers, pathSet } from "../graph/admission.mjs";
 
 export const MAX_QUARK_BYTES = 16_384;
@@ -15,6 +16,11 @@ const GRAPH_MIN = { units: 2, width: 2, f: 0.65, maxD: 1.2, minutes: 15 };
 const isRecord = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const isText = (v, max) => typeof v === "string" && v.trim().length > 0 && v.length <= max;
 const overlaps = (a, b) => a.some((x) => b.some((y) => covers(x, y) || covers(y, x)));
+
+// An oracle is what it runs and what it reads, not what the unit is called.
+export function oracleKey(unit) {
+  return createHash("sha256").update(JSON.stringify([unit.gateArgv, [...unit.oracleScope].sort()])).digest("hex").slice(0, 32);
+}
 
 export function commandLine(argv) {
   return argv.map((arg) => (SAFE_ARG_RE.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`)).join(" ");
@@ -110,6 +116,16 @@ export function parseQuark(raw) {
     for (const dep of u.dependsOn) if (!ids.has(dep) || dep === u.id) errors.push(`${u.id}의 dependsOn이 없는 단위를 가리킵니다: ${dep}`);
     if (u.oracleScope && units.some((w) => overlaps(u.oracleScope, w.writeScope))) {
       errors.push(`${u.id}의 oracleScope가 쓰기 범위와 겹칩니다.`);
+    }
+  }
+  // Overlapping oracle scopes make one unit's test write mutate another unit's pin. Two units may share an oracle only whole.
+  const gated = units.filter((u) => u.oracleScope && u.gateArgv);
+  for (let i = 0; i < gated.length; i++) {
+    for (let j = i + 1; j < gated.length; j++) {
+      const [a, b] = [gated[i], gated[j]];
+      if (overlaps(a.oracleScope, b.oracleScope) && (oracleKey(a) !== oracleKey(b) || a.expect !== b.expect)) {
+        errors.push(`${a.id}와 ${b.id}의 oracleScope가 겹칩니다. 겹치려면 gateArgv, oracleScope, expect가 모두 같아야 합니다.`);
+      }
     }
   }
   const quark = { goal: raw.goal, constraints, assumptions, units, signals };

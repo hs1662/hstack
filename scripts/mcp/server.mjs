@@ -23,7 +23,8 @@ import {
 } from "../governance/handoff-store.mjs";
 import { resolveAuditEscalationMode } from "../governance/risk-classifier.mjs";
 import { runHamPlan } from "../ham/plan.mjs";
-import { isDirectExecution } from "../hook-io.mjs";
+import { computeTurnReceipt } from "../ham/receipt.mjs";
+import { isDirectExecution, resolvePluginDataDir } from "../hook-io.mjs";
 import { consumeMcpContext } from "../host/mcp-session.mjs";
 import { detectHost } from "../host/host-adapter.mjs";
 
@@ -176,9 +177,10 @@ export function buildHamPlanTool() {
     inputSchema: {
       type: "object",
       additionalProperties: false,
-      required: ["action", "quark"],
+      required: ["action"],
       properties: {
-        action: { type: "string", enum: ["plan"], description: "계획을 계산해 저장합니다." },
+        action: { type: "string", enum: ["plan", "pin"], description: "plan은 quark로 계획을 세웁니다. pin은 Tier 2 계획의 오라클 테스트를 지금 상태로 고정합니다." },
+        unit: { type: "string", description: "pin에서 고정할 단위 id입니다. 생략하면 오라클이 있는 단위를 모두 고정합니다." },
         quark: {
           type: "object",
           additionalProperties: false,
@@ -448,6 +450,8 @@ export function createMcpServerHandler(options = {}) {
     const sessionState = conversationId ? readSessionState(conversationId, dataDir) : null;
     const pollutionAlert = Boolean(sessionState?.pollutionAlert);
 
+    // A turn with a ham plan is judged by its receipt only, so dropping arguments cannot reach the transcript checks.
+    const receipt = computeTurnReceipt({ dataDir: dataDir ?? resolvePluginDataDir(), conversationKey, turn: ledger.turnStartStepIndex });
     const decision = decideGate(publicArgs, {
       ledger,
       gitLedger,
@@ -458,7 +462,9 @@ export function createMcpServerHandler(options = {}) {
       governanceConfig,
       auditEscalation,
       pollutionAlert,
+      receipt,
     });
+    if (receipt) decision.receiptText = `HSTACK-RECEIPT v1 ${receipt.verdict} ${receipt.digest || "-"}\n${decision.receiptText}`;
 
     // Stop dates later shell-made tree changes against the tree the last passing verify_completion saw.
     if (cwd && PASSING_VERDICTS.has(decision.verdict)) {

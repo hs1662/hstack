@@ -7,6 +7,7 @@ import { isDirectExecution, parseHookPayload, resolvePluginDataDir, runHookCli, 
 import { formatHookResponse, normalizeHookEvent, resolveHostPaths } from "../host/host-adapter.mjs";
 import { claudeDeny } from "../host/hook-response.mjs";
 import { handlePostInvocation } from "../post-invocation.mjs";
+import { recordHamOracleEnd } from "../post-tool-use.mjs";
 import { handlePreToolGate } from "../pre-tool-gate.mjs";
 import { handlePreInvocation } from "../prompt-router.mjs";
 import { handleStop } from "../stop.mjs";
@@ -42,6 +43,12 @@ function evaluate(event) {
     case "PostToolUse":
     case "PostToolUseFailure": {
       if (event.toolCall && EXEC_TOOL_NAMES.has(event.toolCall.name) && event.cwd) {
+        // Claude reports a failed shell call as PostToolUseFailure; an interrupted call is not a pass either.
+        recordHamOracleEnd({
+          conversationId: event.conversationId ?? "", cwd: event.cwd, toolUseId: event.raw.tool_use_id ?? "",
+          ok: event.hookEventName === "PostToolUse" && event.raw.tool_response?.interrupted !== true,
+          dataDir: resolvePluginDataDir(),
+        });
         recordShellExecEnd({
           conversationId: resolveEffectiveConversationKey(event.conversationId ?? "", event.cwd),
           cwd: event.cwd,
