@@ -660,8 +660,9 @@ export function createMcpServerHandler(options = {}) {
         const { _hstackContext, ...publicArgs } = args ?? {};
         const session = consumeMcpContext(toolName, _hstackContext, dataDir);
         if (!session) {
-          return makeRpcResult(id, { isError: true, content: [{ type: "text",
-            text: "Claude 세션을 확인할 수 없습니다. 전처리 훅 설정을 확인한 뒤 다시 호출해 주세요." }] });
+          return makeRpcResult(id, { isError: true, content: [{ type: "text", text: session === false
+            ? "Claude 세션 정보가 만료되었습니다. 발급 뒤 30분 안에 쓰이지 않았습니다. 같은 도구를 다시 호출해 주세요."
+            : "Claude 세션을 확인할 수 없습니다. 전처리 훅 설정을 확인한 뒤 다시 호출해 주세요." }] });
         }
         // Only the redeemed session reaches the legacy handlers, never a caller-supplied _session.
         args = { ...publicArgs, _session: session };

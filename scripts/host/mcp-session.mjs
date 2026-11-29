@@ -6,7 +6,8 @@ import {
 import { isAbsolute, join } from "node:path";
 import { resolvePluginDataDir } from "../hook-io.mjs";
 
-const TTL_MS = 120_000;
+// Issued at PreToolUse but redeemed only after the user answers the permission prompt.
+const TTL_MS = 30 * 60_000;
 const tools = new Set(["verify_completion", "manage_handoff"]);
 const digest = token => createHash("sha256").update(token).digest("hex");
 const fresh = mtimeMs => Math.abs(Date.now() - mtimeMs) < TTL_MS;
@@ -59,6 +60,7 @@ export function issueMcpContext(toolName, session, dataDir = resolvePluginDataDi
   }
 }
 
+// The session on success, false for a context that expired, null for any other refusal.
 export function consumeMcpContext(toolName, token, dataDir = resolvePluginDataDir()) {
   if (!tools.has(toolName) || typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token)) return null;
   try {
@@ -68,7 +70,8 @@ export function consumeMcpContext(toolName, token, dataDir = resolvePluginDataDi
       // Several processes can open the inode, but only the winner of unlink may read it.
       unlinkSync(path);
       const stat = fstatSync(fd);
-      if (!stat.isFile() || !owned(stat) || (stat.mode & 0o077) || !fresh(stat.mtimeMs)) return null;
+      if (!stat.isFile() || !owned(stat) || (stat.mode & 0o077)) return null;
+      if (!fresh(stat.mtimeMs)) return false;
       const record = JSON.parse(readFileSync(fd, "utf8"));
       if (record.toolName !== toolName || !validSession(record)) return null;
       const { conversationId, cwd, transcriptPath } = record;

@@ -89,6 +89,26 @@ test("session: altered, wrong-tool and expired contexts refuse; abandoned privat
   assert.equal(JSON.stringify([...rejected, stale]).includes(abandoned), false);
 });
 
+test("session: a context outlives a slow permission prompt, and an expired one says so and asks for a new call", async t => {
+  const { dir, session } = fixture(t);
+  const { issueMcpContext } = await import("../scripts/host/mcp-session.mjs");
+  const store = join(dir, "mcp-context");
+  const redeemAfter = async minutes => {
+    const token = issueMcpContext(handoff, session, dir);
+    const issuedAt = (Date.now() - minutes * 60_000) / 1000;
+    for (const f of readdirSync(store)) utimesSync(join(store, f), issuedAt, issuedAt);
+    return (await rpc(dir, [call(handoff, { action: "list", _hstackContext: token })]))[0];
+  };
+  assert.equal((await redeemAfter(25)).isError, false);
+  const expired = await redeemAfter(31);
+  assert.equal(expired.isError, true);
+  assert.match(expired.content[0].text, /만료/);
+  assert.match(expired.content[0].text, /다시 호출/);
+  const [missing] = await rpc(dir, [call(handoff, { action: "list" })]);
+  assert.equal(missing.isError, true);
+  assert.doesNotMatch(missing.content[0].text, /만료/);
+});
+
 test("session: a group-writable data directory still issues contexts; other-writable data or a shared store refuses", async t => {
   const { dir } = fixture(t);
   const hook = () => new Promise((resolve, reject) => {
