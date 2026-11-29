@@ -2070,8 +2070,31 @@ function tokensEqualExact(a, b) {
   return a.length === b.length && a.every((tok, idx) => metaTokenEqual(tok, b[idx]));
 }
 
+const OUTPUT_REDIRECT_RE = /^(?:\d*|&)>>?(.*)$/;
+
+// Output redirections leave the run itself unchanged; any other extra token can narrow or alter it.
+function isOutputRedirectTail(tokens) {
+  for (let i = 0; i < tokens.length; i += 1) {
+    const match = tokens[i].value.match(OUTPUT_REDIRECT_RE);
+    if (!match) {
+      return false;
+    }
+    if (match[1] === "") {
+      i += 1; // a bare operator takes the next token as its target
+      if (i >= tokens.length) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 function tokensPrefixMatch(prefixTokens, fullTokens) {
-  return fullTokens.length > prefixTokens.length && prefixTokens.every((tok, idx) => metaTokenEqual(tok, fullTokens[idx]));
+  return (
+    fullTokens.length > prefixTokens.length &&
+    prefixTokens.every((tok, idx) => metaTokenEqual(tok, fullTokens[idx])) &&
+    isOutputRedirectTail(fullTokens.slice(prefixTokens.length))
+  );
 }
 
 function commandMatchesExecution(rawClaim, execCommand) {

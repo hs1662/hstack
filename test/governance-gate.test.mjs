@@ -660,6 +660,26 @@ describe("audit regression tests (decideGate R3 and R5)", () => {
     assert.equal(validSegmentMatch.verdict, "PASS");
   });
 
+  it("R5 accepts a claim that omits only output redirections, never a narrowed run", () => {
+    const gate = (claim, ran) =>
+      decideGate(makeInput({ verification_runs: [{ command: claim, outcome: "pass" }] }), {
+        ledger: makeLedger({ turnExecutions: [{ stepIndex: 5, command: ran, kind: "verification", passed: true }] }),
+        gitLedger: makeGitLedger(),
+        testInfra: { hasTestSuite: true, indicators: ["test/"] },
+      });
+    for (const [claim, ran] of [
+      ["pytest", "pytest tests/test_one.py -k smoke"],
+      ["npm test", "npm test -- --test-name-pattern=onlyThis"],
+      ["node --test", "node --test test/one.test.mjs"],
+      ["npm test", "npm test > out.log extra"],
+    ]) {
+      assert.deepEqual(gate(claim, ran).blockedRules, ["R5_FABRICATED_COMMAND"], `${claim} <- ${ran}`);
+    }
+    for (const ran of ["npm test > out.log 2>&1", "npm test >out.log", "npm test 2> err.log", "npm test &>> all.log"]) {
+      assert.equal(gate("npm test", ran).verdict, "PASS", ran);
+    }
+  });
+
   it("bug #5: R3 rejects bare runtime launcher resolution and resolves cd-prefixed failures", () => {
     const bareNodeDoesNotResolve = decideGate(
       makeInput({
