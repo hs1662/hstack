@@ -313,6 +313,7 @@ describe("B a passing superset clears a narrower failure only on runners whose t
     ["npx vitest run src/a.test.ts", "npx vitest run"],
     ["npx jest src/a.test.js", "npx jest"],
     ["pytest tests/test_a.py::test_one", "pytest"],
+    ["pytest --log-file run.log tests/test_a.py", "pytest --log-file run.log"],
     ["go test ./pkg/x", "go test ./..."],
     ["go test", "go test ./..."],
     ["go test -race ./pkg/x ./pkg/y", "go test -race ./..."],

@@ -8,7 +8,18 @@ import {
   REGISTER_COPY,
   RISK_REASON_LABELS,
 } from "./constants.mjs";
-import { classifyCommand, extractChainPrepInfo, extractPytestCommandInfo, hasPytestNonExecFlag, normalizeWorkspacePath, readRegularFileBounded, splitShellSegments, unwrapShellBuiltin } from "./fact-ledger.mjs";
+import {
+  MAX_PYTEST_CONFIG_LINE_CHARS,
+  PYTEST_VALUE_FLAGS,
+  classifyCommand,
+  extractChainPrepInfo,
+  extractPytestCommandInfo,
+  hasPytestNonExecFlag,
+  normalizeWorkspacePath,
+  readRegularFileBounded,
+  splitShellSegments,
+  unwrapShellBuiltin,
+} from "./fact-ledger.mjs";
 import { detectHedges } from "./hedge-detector.mjs";
 import { classifyRisk } from "./risk-classifier.mjs";
 
@@ -566,8 +577,6 @@ const PYTEST_COLLECTION_OVERRIDE_KEYS = new Set([
   "python_functions",
   "norecursedirs",
 ]);
-
-const MAX_PYTEST_CONFIG_LINE_CHARS = 16384;
 
 function stripIniInlineComment(raw) {
   let quote = null;
@@ -1223,27 +1232,6 @@ function readPytestConfigFile(rawPath, execDir) {
   }
 }
 
-const PYTEST_VALUE_FLAGS = new Set([
-  "-c",
-  "--config",
-  "-k",
-  "-m",
-  "-o",
-  "-p",
-  "-r",
-  "-W",
-  "-n",
-  "--rootdir",
-  "--confcutdir",
-  "--junitxml",
-  "--maxfail",
-  "--tb",
-  "--ignore",
-  "--deselect",
-  "--basetemp",
-  "--cov",
-  "--cov-report",
-]);
 const JEST_VALUE_FLAGS = new Set([
   "-c",
   "--config",

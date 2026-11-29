@@ -105,7 +105,7 @@ const CARGO_VALUE_FLAGS = new Set(["--manifest-path", "--target", "--target-dir"
 const DENO_VERIFICATION_SUBCOMMANDS = new Set(["test", "check", "lint", "bench", "compile"]);
 const PYTEST_NON_EXEC_LONG_RE = /^--(?:collect-only|co|fixtures|fixtures-per-test|markers|setup-plan|setup-only|help|version|version-verbose|cache-show)(?:=|$)/;
 const PYTEST_SHORT_VALUE_CHARS = new Set(["c", "k", "m", "o", "p", "r", "W", "n"]);
-const PYTEST_LONG_VALUE_FLAGS = new Set([
+export const PYTEST_VALUE_FLAGS = new Set([
   "--config",
   "--config-file",
   "--override-ini",
@@ -216,7 +216,7 @@ export function hasPytestNonExecFlag(args) {
       return true;
     }
     if (arg.startsWith("--")) {
-      if (!arg.includes("=") && PYTEST_LONG_VALUE_FLAGS.has(arg)) {
+      if (!arg.includes("=") && PYTEST_VALUE_FLAGS.has(arg)) {
         i += 1;
       }
       continue;
