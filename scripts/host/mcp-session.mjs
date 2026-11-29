@@ -22,7 +22,8 @@ function storeDir(dataDir, create) {
   if (!isAbsolute(dataDir)) throw new Error("Expected absolute plugin data directory");
   if (create) mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const root = lstatSync(dataDir);
-  if (!root.isDirectory() || !owned(root) || (root.mode & 0o022)) throw new Error("Unsafe plugin data directory");
+  // umask 002 leaves the data directory group-writable; the private store below is what guards the contexts.
+  if (!root.isDirectory() || !owned(root) || (root.mode & 0o002)) throw new Error("Unsafe plugin data directory");
   const dir = join(dataDir, "mcp-context");
   if (create) mkdirSync(dir, { recursive: true, mode: 0o700 });
   const stat = lstatSync(dir);

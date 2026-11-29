@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -87,6 +87,28 @@ test("session: altered, wrong-tool and expired contexts refuse; abandoned privat
   issueMcpContext(verify, session, dir);
   assert.equal(readdirSync(store).length, 1);
   assert.equal(JSON.stringify([...rejected, stale]).includes(abandoned), false);
+});
+
+test("session: a group-writable data directory still issues contexts; other-writable data or a shared store refuses", async t => {
+  const { dir } = fixture(t);
+  const hook = () => new Promise((resolve, reject) => {
+    const proc = execFile(process.execPath, [join(PLUGIN_ROOT, "scripts/hooks/claude.mjs"), "PreToolUse"], {
+      cwd: dir, timeout: 15000, env: { ...process.env, CLAUDE_PLUGIN_ROOT: PLUGIN_ROOT, CLAUDE_PLUGIN_DATA: dir, PLUGIN_DATA: dir },
+    }, (error, stdout) => error ? reject(error) : resolve(JSON.parse(stdout).hookSpecificOutput));
+    proc.stdin.end(JSON.stringify({ hook_event_name: "PreToolUse", session_id: "from-hook", cwd: dir,
+      transcript_path: join(dir, "transcript.jsonl"), tool_name: `mcp__plugin_hstack_gate__${handoff}`, tool_input: { action: "list" } }));
+  });
+  const redeem = async token => (await rpc(dir, [call(handoff, { action: "list", _hstackContext: token })], "claude",
+    { CLAUDE_PLUGIN_DATA: dir }))[0].isError;
+  chmodSync(dir, 0o775);
+  assert.equal(await redeem((await hook()).updatedInput?._hstackContext), false);
+  chmodSync(dir, 0o777);
+  assert.equal((await hook()).permissionDecision, "deny");
+  chmodSync(dir, 0o775);
+  const token = (await hook()).updatedInput._hstackContext;
+  chmodSync(join(dir, "mcp-context"), 0o770);
+  assert.equal(await redeem(token), true);
+  assert.equal((await hook()).permissionDecision, "deny");
 });
 
 test("packaged Claude mcp.json does not clobber host-injected CLAUDE_PLUGIN_DATA with a literal placeholder", () => {
