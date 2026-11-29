@@ -1,9 +1,14 @@
 #!/usr/bin/env node
 
 import { appendAuditRecord } from "./governance/audit-log.mjs";
-import { readGovernanceConfig, resolveAutonomyMode } from "./governance/config.mjs";
+import { readGovernanceConfig, resolveAutonomyMode, resolveHamMode } from "./governance/config.mjs";
 import {
   DEFAULT_POLLUTION_THRESHOLDS,
+  HAM_EXPLICIT_MESSAGE,
+  HAM_NATURAL_MESSAGE,
+  HAM_NATURAL_USER_MARKDOWN,
+  INJECT_STEP_BUDGET_BYTES,
+  INJECT_TURN_BUDGET_BYTES,
   KOREAN_THINKING_ANCHOR_MESSAGE,
   PROMPT_ROUTE_SYSTEM_MESSAGE,
 } from "./governance/constants.mjs";
@@ -26,7 +31,39 @@ import {
   resolvePluginDataDir,
   runHookCli,
 } from "./hook-io.mjs";
+import { detectHamTrigger } from "./ham/detect.mjs";
 import { isHostGeneratedPrompt } from "./host/claude-transcript.mjs";
+
+// A detector fault must not cost the turn its other guidance.
+function safeDetectHam(prompt, detect = detectHamTrigger) {
+  try {
+    return detect(prompt);
+  } catch {
+    return null;
+  }
+}
+
+function hamStep(mode) {
+  return mode === "natural"
+    ? { systemMessage: { systemMessage: HAM_NATURAL_MESSAGE, metadata: { user_markdown: HAM_NATURAL_USER_MARKDOWN } } }
+    : { systemMessage: { systemMessage: HAM_EXPLICIT_MESSAGE } };
+}
+
+// Steps arrive in priority order; the first one over either budget is dropped with everything after it.
+export function capInjectSteps(steps, onDrop) {
+  let total = 0;
+  let overflowed = false;
+  return steps.filter((step) => {
+    const bytes = Buffer.byteLength(step.systemMessage?.systemMessage ?? "", "utf8");
+    overflowed ||= bytes > INJECT_STEP_BUDGET_BYTES || total + bytes > INJECT_TURN_BUDGET_BYTES;
+    if (overflowed) {
+      onDrop(bytes);
+      return false;
+    }
+    total += bytes;
+    return true;
+  });
+}
 
 const SLASH_COMMAND_BYPASS_RE = /\/(?:hstack:)?hstack-(?:preflight|handoff)\b/i;
 
@@ -123,6 +160,23 @@ export function handlePreInvocation(stdinText, options = {}) {
       : "main";
   const turnKey = `${effectiveCid}:${turnStartStepIndex}`;
   const injectSteps = [];
+  const audit = (record) => {
+    if (options?.skipAuditLog !== true) {
+      appendAuditRecord({ ts: new Date().toISOString(), conversationId: effectiveCid, turnStartStepIndex, ...record }, dataDir);
+    }
+  };
+  // Every exit goes through here so the ham guidance always lands last and the turn budget holds.
+  const finish = () => {
+    const ham = opensTurn && sessionRole === "main" ? safeDetectHam(rawPrompt, options?.detectHamTrigger) : null;
+    const hamMode = ham && ham.mode !== "none" ? resolveHamMode(dataDir, governanceConfig) : "off";
+    if (ham?.mode === "explicit" ? hamMode !== "off" : ham?.mode === "natural" && hamMode === "auto") {
+      audit({ event: "autonomy_event", eventType: "autonomy_event", kind: "ham_route", trigger: ham.mode, why: ham.why });
+      injectSteps.push(hamStep(ham.mode));
+    }
+    const kept = capInjectSteps(injectSteps, (dropped) =>
+      audit({ event: "inject_dropped", eventType: "inject_dropped", bytes: dropped }));
+    return kept.length > 0 ? { injectSteps: kept } : {};
+  };
 
   if (sessionRole === "main") {
     const sessionState = conversationId ? readSessionState(conversationId, dataDir) : null;
@@ -151,16 +205,16 @@ export function handlePreInvocation(stdinText, options = {}) {
   }
 
   if (resolveAutonomyMode(dataDir, governanceConfig) !== "smart") {
-    return injectSteps.length > 0 ? { injectSteps } : {};
+    return finish();
   }
 
   const evaluation = opensTurn ? shouldAutoChallengePrompt(rawPrompt) : { matched: false };
   if (!evaluation.matched) {
-    return injectSteps.length > 0 ? { injectSteps } : {};
+    return finish();
   }
 
   if (sessionRole !== "main") {
-    return injectSteps.length > 0 ? { injectSteps } : {};
+    return finish();
   }
 
   const claimed = claimAutonomyTurnFlag({
@@ -170,23 +224,10 @@ export function handlePreInvocation(stdinText, options = {}) {
     dataDir,
   });
   if (claimed !== true) {
-    return injectSteps.length > 0 ? { injectSteps } : {};
+    return finish();
   }
 
-  if (options?.skipAuditLog !== true) {
-    appendAuditRecord(
-      {
-        ts: new Date().toISOString(),
-        event: "autonomy_event",
-        eventType: "autonomy_event",
-        kind: "prompt_route",
-        conversationId: effectiveCid,
-        turnStartStepIndex,
-        signals: evaluation.signals,
-      },
-      dataDir,
-    );
-  }
+  audit({ event: "autonomy_event", eventType: "autonomy_event", kind: "prompt_route", signals: evaluation.signals });
 
   injectSteps.push({
     systemMessage: {
@@ -194,7 +235,7 @@ export function handlePreInvocation(stdinText, options = {}) {
     },
   });
 
-  return { injectSteps };
+  return finish();
 }
 
 if (isDirectExecution(import.meta.url)) {

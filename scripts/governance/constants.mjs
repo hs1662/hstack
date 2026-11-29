@@ -56,6 +56,16 @@ export const PROMPT_ROUTE_SYSTEM_MESSAGE =
 export const KOREAN_THINKING_ANCHOR_MESSAGE =
   '[한국어사고:장기세션재고정] 대화가 길어졌더라도 모든 내부 추론과 생각 요약 문단의 첫 문장은 반드시 "이 추론과 생각 요약은 반드시 한국어로만 작성한다."로 시작하고, 전체 추론을 2에서 3문단 이내(문단당 2문장)의 순수 한국어 평서문으로 압축하라. 백그라운드 명령의 영어 출력이나 대형 로그를 추론 안에서 길게 요약하거나 미완료 작업 결과를 추측하지 말고 다음 행동만 짧게 정하라.';
 
+export const HAM_MODE_MARKER = "[hstack:ham]";
+export const ALLOWED_HAM_MODES = new Set(["auto", "explicit", "off"]);
+export const DEFAULT_HAM_MODE = "auto";
+export const HAM_EXPLICIT_MESSAGE = `${HAM_MODE_MARKER} 이 사용자 메시지 한 턴에만 적용한다. 파일을 바꾸지 않는 질의·탐색·설계 토론이면 이 안내를 무시하고 평소처럼 답한다. 파일을 바꾸는 작업이면 \`ham-mode\` 스킬을 불러 그 절차대로 작업을 나누고 티어를 정한 뒤 되묻지 않고 실행한다. 사전검토의 재설계 권고와 서킷브레이커 제동은 이 안내보다 우선한다.`;
+export const HAM_NATURAL_MESSAGE = `${HAM_EXPLICIT_MESSAGE} 사용자 문장의 ham이 실행 방식을 가리키지 않으면 이 안내를 무시한다.`;
+export const HAM_NATURAL_USER_MARKDOWN = "hstack: 이 턴에 ham 모드 안내를 넣었습니다.";
+// Claude Code moves hook context past 10,000 characters to a file; stay well under it.
+export const INJECT_STEP_BUDGET_BYTES = 1200;
+export const INJECT_TURN_BUDGET_BYTES = 4096;
+
 export function buildCircuitBreakerDenyReason({ targetPath, reasons, removedPrimitives, deletedLines }) {
   const detailParts = [];
   if (Array.isArray(removedPrimitives) && removedPrimitives.length > 0) {

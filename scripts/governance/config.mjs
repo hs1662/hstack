@@ -2,8 +2,10 @@ import { resolvePluginDataDir } from "../hook-io.mjs";
 import { readGovernanceConfig } from "./audit-log.mjs";
 import {
   ALLOWED_AUTONOMY_MODES,
+  ALLOWED_HAM_MODES,
   DEFAULT_AUTONOMY_MODE,
   DEFAULT_AUTONOMY_THRESHOLDS,
+  DEFAULT_HAM_MODE,
 } from "./constants.mjs";
 
 export { readGovernanceConfig };
@@ -30,6 +32,16 @@ export function resolveAutonomyMode(dataDir = resolvePluginDataDir(), configOver
   }
 
   return DEFAULT_AUTONOMY_MODE;
+}
+
+export function resolveHamMode(dataDir = resolvePluginDataDir(), configOverride = null) {
+  const envVal = typeof process.env.HSTACK_HAM_MODE === "string" ? process.env.HSTACK_HAM_MODE.trim().toLowerCase() : "";
+  if (ALLOWED_HAM_MODES.has(envVal)) {
+    return envVal;
+  }
+  const config = configOverride ?? readGovernanceConfig(dataDir);
+  const cfgVal = typeof config?.hamMode === "string" ? config.hamMode.trim().toLowerCase() : "";
+  return ALLOWED_HAM_MODES.has(cfgVal) ? cfgVal : DEFAULT_HAM_MODE;
 }
 
 export function resolveAutonomyThresholds(dataDir = resolvePluginDataDir(), configOverride = null) {
