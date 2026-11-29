@@ -1001,3 +1001,33 @@ describe("regression: Korean lines that name a product of four or more words", (
     }
   });
 });
+
+describe("regression: English verb-phrase lists in structured lines", () => {
+  const withReport = (block) =>
+    `작업을 모두 마쳤고 결과를 아래에 정리했습니다. 변경 범위는 파서와 테스트 두 곳입니다.\n\n${block}`;
+
+  it("flags bullets, comma lists, key-value lines, and table rows that report done work in English", () => {
+    for (const block of [
+      "- Parser crash fixed\n- Regression test added\n- Docs updated\n- Lint warnings cleaned",
+      "Fixed parser, added tests, updated docs, cleaned lint, bumped version, wrote changelog.",
+      "Result: Parser crash fixed completely\nNext: Release candidate build tomorrow",
+      "| Change | Result |\n|---|---|\n| Fixed parser crash | Tests pass now |\n| Updated docs | Ready for review |",
+      "- Fixed parser and added tests\n- Updated docs and removed dead code",
+    ]) {
+      assert.equal(analyzeField("content", withReport(block)).status, "drifted", `expected drifted for: ${block}`);
+    }
+  });
+
+  it("still exempts lists of technology names and noun labels", () => {
+    for (const block of [
+      "React, Vue, Svelte, Angular, Solid",
+      "- React\n- Vue\n- Svelte\n- Angular Universal",
+      "- Markdown and HTML\n- JSON or YAML\n- Protocol Buffers",
+      "- Pull request\n- Release notes\n- Build cache\n- Test fixtures\n- Commit hooks",
+      "| 항목 | 값 |\n|---|---|\n| Build | 통과 |\n| Test runner | 통과 |\n| Release channel | 안정 |",
+      "Node version: 22\nPackage manager: pnpm\nTest runner: node test",
+    ]) {
+      assert.equal(analyzeField("content", withReport(block)).status, "korean", `expected korean for: ${block}`);
+    }
+  });
+});

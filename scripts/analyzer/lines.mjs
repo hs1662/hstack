@@ -160,6 +160,19 @@ export function isShortEnglishProseMetrics(metrics) {
   );
 }
 
+// "fixed", "updated", "applied": the past form of a known verb reports done work, so the item is a
+// verb phrase, not a name. Base forms stay unread here because "Build cache" or "Pull request" are names.
+function isPastVerbForm(word) {
+  const lower = word.toLowerCase();
+  if (!lower.endsWith("ed")) {
+    return false;
+  }
+  const stems = [lower.slice(0, -2), lower.slice(0, -1), lower.slice(0, -3), `${lower.slice(0, -3)}y`];
+  return stems.some((stem) => hasWordFlag(stem, IMPERATIVE));
+}
+
+const hasPastVerbForm = (words) => words.some(isPastVerbForm);
+
 function isShortEnglishProseItem(item) {
   const trimmed = item.trim();
   if (trimmed.length === 0) {
@@ -169,7 +182,11 @@ function isShortEnglishProseItem(item) {
   if (words.length === 0) {
     return false;
   }
-  return PROSE_OPENER_RE.test(trimmed) || (words.length >= 2 && hasEnglishProseFunctionWord(words));
+  return (
+    PROSE_OPENER_RE.test(trimmed) ||
+    (words.length >= 2 && hasEnglishProseFunctionWord(words)) ||
+    hasPastVerbForm(words)
+  );
 }
 
 function isStructuredHeading(trimmed) {
@@ -200,7 +217,8 @@ function isKeyValueLabel(trimmed) {
     words.length <= 5 &&
     !PROSE_OPENER_RE.test(trimmed) &&
     !hasEnglishProseFunctionWord(words) &&
-    !hasEnglishSentenceFiniteWord(words)
+    !hasEnglishSentenceFiniteWord(words) &&
+    !hasPastVerbForm(words)
   );
 }
 
@@ -215,7 +233,8 @@ function isShortTechnicalCell(cell) {
     words.length <= MAX_TECHNICAL_CELL_WORDS &&
     !PROSE_OPENER_RE.test(cell) &&
     !SENTENCE_BOUNDARY_RE.test(cell) &&
-    !hasEnglishSentenceFiniteWord(words)
+    !hasEnglishSentenceFiniteWord(words) &&
+    !hasPastVerbForm(words)
   );
 }
 
@@ -224,7 +243,11 @@ function isShortCellTableRow(trimmed) {
     return false;
   }
   const cells = trimmed.replace(/^\|/, "").replace(/\|$/, "").split("|").map((cell) => cell.trim());
-  if (cells.every((cell) => englishWords(cell).length <= 4 && !PROSE_OPENER_RE.test(cell))) {
+  const isShortCell = (cell) => {
+    const words = englishWords(cell);
+    return words.length <= 4 && !PROSE_OPENER_RE.test(cell) && !hasPastVerbForm(words);
+  };
+  if (cells.every(isShortCell)) {
     return true;
   }
   // Rows of a Korean table may carry longer English labels in their other cells.
@@ -243,6 +266,7 @@ function isTechNameEnumeration(body) {
       words.length > 0 &&
       words.length <= 3 &&
       !hasWordFlag(words[0].toLowerCase(), IMPERATIVE) &&
+      !hasPastVerbForm(words) &&
       !PROSE_OPENER_RE.test(item.trim()) &&
       !hasEnglishProseFunctionWord(words)
     );
