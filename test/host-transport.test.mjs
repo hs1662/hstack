@@ -400,6 +400,11 @@ test("Claude shared checkout isolates idle external commits while catching sessi
       runHook("PostToolUse", { tool_name: "Bash", tool_input: { command: "git status" }, tool_response: "ok" });
       rows.push(...bashPair("b1", "git status"));
 
+      // Quoted `"&"` stays read_only and continues isolating prior external commits.
+      runHook("PreToolUse", { tool_name: "Bash", tool_input: { command: "echo \"&\"" } });
+      runHook("PostToolUse", { tool_name: "Bash", tool_input: { command: "echo \"&\"" }, tool_response: "&" });
+      rows.push(...bashPair("b1q", "echo \"&\""));
+
       runHook("PreToolUse", { tool_name: "Bash", tool_input: { command: "node --test" } });
       runHook("PostToolUse", { tool_name: "Bash", tool_input: { command: "node --test" }, tool_response: PASS_OUTPUT });
       rows.push(...bashPair("b2", "node --test"));
@@ -417,7 +422,7 @@ test("Claude shared checkout isolates idle external commits while catching sessi
         unverified_scope: ["없음"],
         self_assessment: "감사 및 검증을 마쳤습니다.",
       });
-      assert.match(gateText, /^\[검증 통과\]/, gateText);
+      assert.match(gateText, /^\[완료 검증 통과\]/, gateText);
 
       const receiptRows = [
         ...rows,
@@ -457,23 +462,90 @@ test("Claude shared checkout isolates idle external commits while catching sessi
     }
   }
 
-  // 3) Background shell execution taints head tracking and fails closed on subsequent commits.
+  // 3a) Detached subprocess via python3 Popen permanently taints tracking on non-read-only shell and blocks delayed commits.
   {
-    const repo = initRepo("hstack-shared-bg-");
+    const repo = initRepo("hstack-shared-popen-");
     try {
-      const trPath = join(dir, "shared-bg.jsonl");
-      const runHook = makeClaudeHooksRunner(repo, trPath, "shared-bg");
+      const trPath = join(dir, "shared-popen.jsonl");
+      const runHook = makeClaudeHooksRunner(repo, trPath, "shared-popen");
       writeRows(trPath, [{ type: "user", message: { role: "user", content: "작업을 확인해 줘" } }]);
       runHook("UserPromptSubmit", { prompt: "작업을 확인해 줘" });
 
-      runHook("PreToolUse", { tool_name: "Bash", tool_input: { command: "sleep 0.1 & echo started" } });
-      runHook("PostToolUse", { tool_name: "Bash", tool_input: { command: "sleep 0.1 & echo started" }, tool_response: "started" });
+      const cmd = "python3 -c 'import subprocess; subprocess.Popen([\"sh\", \"-c\", \"echo ok\"], start_new_session=True)'";
+      runHook("PreToolUse", { tool_name: "Bash", tool_input: { command: cmd } });
+      runHook("PostToolUse", { tool_name: "Bash", tool_input: { command: cmd }, tool_response: "started" });
       commitExternal(repo);
 
       writeRows(trPath, [
         { type: "user", message: { role: "user", content: "작업을 확인해 줘" } },
-        ...bashPair("b1", "sleep 0.1 & echo started", false, { run_in_background: false }),
+        ...bashPair("b1", cmd),
         { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "작업을 확인했습니다." }] } },
+      ]);
+      assert.equal(runHook("Stop", { stop_hook_active: false }).decision, "block");
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  }
+
+  // 3b) coproc, unquoted `&`, `nohup`, `(git status) &`, attached git `-c`/`--exec-path`, PAGER=, and backslash escapes taint tracking.
+  for (const [tag, cmd] of [
+    ["coproc", "coproc { sleep 0.1; }"],
+    ["amp", "ls &"],
+    ["nohup", "nohup ls"],
+    ["env-nohup", "env -u FOO nohup ls"],
+    ["subshell", "(git status) &"],
+    ["git-c-attached", "git -ccore.fsmonitor=\"echo pwn\" status"],
+    ["git-exec-path", "git --exec-path=/tmp/evil status"],
+    ["git-pager", "PAGER=\"sh -c echo\" git -p log"],
+    ["bs-find", "find . -\\exec echo hi \\;"],
+    ["bs-rg", "rg --\\pre=\"echo hi\" x"],
+    ["git-branch-edit", "git branch --edit-description"],
+    ["git-branch-delete", "git branch -D tmp"],
+    ["git-branch-create", "git branch new-branch"],
+    ["tree-o-attached", "tree -oout.txt"],
+    ["tree-o-combined", "tree -ao out.txt"],
+    ["file-c-combined", "file -Cz app.mjs"],
+  ]) {
+    const repo = initRepo(`hstack-shared-${tag}-`);
+    try {
+      const trPath = join(dir, `shared-${tag}.jsonl`);
+      const runHook = makeClaudeHooksRunner(repo, trPath, `shared-${tag}`);
+      writeRows(trPath, [{ type: "user", message: { role: "user", content: "작업을 확인해 줘" } }]);
+      runHook("UserPromptSubmit", { prompt: "작업을 확인해 줘" });
+
+      runHook("PreToolUse", { tool_name: "Bash", tool_input: { command: cmd } });
+      runHook("PostToolUse", { tool_name: "Bash", tool_input: { command: cmd }, tool_response: "started" });
+      commitExternal(repo);
+
+      writeRows(trPath, [
+        { type: "user", message: { role: "user", content: "작업을 확인해 줘" } },
+        ...bashPair("b1", cmd, false, { run_in_background: false }),
+        { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "작업을 확인했습니다." }] } },
+      ]);
+      assert.equal(runHook("Stop", { stop_hook_active: false }).decision, "block");
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  }
+
+  // 3c) PowerShell tool invocation taints head tracking and blocks delayed commit.
+  {
+    const repo = initRepo("hstack-shared-ps-");
+    try {
+      const trPath = join(dir, "shared-ps.jsonl");
+      const runHook = makeClaudeHooksRunner(repo, trPath, "shared-ps");
+      writeRows(trPath, [{ type: "user", message: { role: "user", content: "파워셸로 확인해 줘" } }]);
+      runHook("UserPromptSubmit", { prompt: "파워셸로 확인해 줘" });
+
+      runHook("PreToolUse", { tool_name: "PowerShell", tool_input: { command: "Get-ChildItem" } });
+      runHook("PostToolUse", { tool_name: "PowerShell", tool_input: { command: "Get-ChildItem" }, tool_response: "ok" });
+      commitExternal(repo);
+
+      writeRows(trPath, [
+        { type: "user", message: { role: "user", content: "파워셸로 확인해 줘" } },
+        { type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id: "p1", name: "PowerShell", input: { command: "Get-ChildItem" } }] } },
+        { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "p1", content: "ok" }] } },
+        { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "확인을 마쳤습니다." }] } },
       ]);
       assert.equal(runHook("Stop", { stop_hook_active: false }).decision, "block");
     } finally {
@@ -534,7 +606,7 @@ test("Claude shared checkout isolates idle external commits while catching sessi
         unverified_scope: ["없음"],
         self_assessment: "수정을 검증했습니다.",
       });
-      assert.match(gateText, /^\[검증 통과\]/, gateText);
+      assert.match(gateText, /^\[완료 검증 통과\]/, gateText);
 
       runHook("PreToolUse", { tool_name: "Bash", tool_input: { command: "sed -i 's/2/3/' app.mjs && git commit -qam after-gate" } });
       writeFileSync(join(repo, "app.mjs"), "export const x = 3;\n");

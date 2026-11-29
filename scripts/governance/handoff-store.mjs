@@ -27,9 +27,13 @@ import {
 } from "./constants.mjs";
 import {
   SNAPSHOT_UNREADABLE_SIGNATURE,
+  classifyCommand,
+  hasUnquotedBackgroundOrSubshell,
   listCommittedPaths,
   normalizeWorkspacePath,
   readGitLedger,
+  readHeadInGitRoot,
+  readNumstatBetweenHeads,
   readNumstatSinceHead,
   resolveGitRootFast,
   snapshotWorkingTree,
@@ -49,6 +53,7 @@ const FILE_PATH_TOKEN_RE = /(?:^|[\s`'"(\[])([A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+
 const PASS_CLAIM_RE = /(?:통과|성공|모두\s*통과|pass(?:ed)?)/i;
 const TEST_CONTEXT_RE = /(?:테스트|검증|빌드|린트|test|vitest|jest|pytest|cargo\s+test|go\s+test)/i;
 const MAX_HASH_FILE_BYTES = 256 * 1024;
+const MAX_SESSION_COMMIT_RANGES = 128;
 
 function safeRealpath(rawPath) {
   if (typeof rawPath !== "string" || rawPath.trim().length === 0) {
@@ -523,6 +528,13 @@ export function saveTurnSnapshot({
           untrackedFiles: snapshot.untrackedTruncated ? null : snapshot.untrackedFiles ?? null,
           untrackedTruncated: Boolean(snapshot.untrackedTruncated),
           capturedAtMs: Number.isFinite(snapshot.capturedAtMs) ? snapshot.capturedAtMs : Date.now(),
+          observedHead: typeof snapshot.head === "string" ? snapshot.head : null,
+          frozenBaseHead: null,
+          openExecCount: 0,
+          execBeforeHead: null,
+          sessionCommitRanges: [],
+          headTrackingActive: false,
+          headTrackingTainted: false,
         },
       });
       return true;
@@ -570,6 +582,10 @@ export function saveGateSnapshot({ conversationId, snapshot, dataDir = resolvePl
             untrackedTruncated: Boolean(snapshot.untrackedTruncated),
             capturedAtMs: Number.isFinite(snapshot.capturedAtMs) ? snapshot.capturedAtMs : Date.now(),
             passCount: Number.isInteger(gatePassCount) && gatePassCount >= 1 ? gatePassCount : null,
+            headTrackingTainted: Boolean(prev.turnSnapshot.headTrackingTainted),
+            sessionCommitRangeCount: Array.isArray(prev.turnSnapshot.sessionCommitRanges)
+              ? prev.turnSnapshot.sessionCommitRanges.length
+              : 0,
           },
         },
       });
@@ -639,6 +655,13 @@ export function readTurnSnapshot({ conversationId, turnStartStepIndex, dataDir =
   const docFilesOf = (raw) => toNullProtoRecord(raw?.docFiles);
   const untrackedOf = (raw) => toNullProtoRecord(raw?.untrackedFiles);
   const capturedAtOf = (raw) => (Number.isFinite(raw?.capturedAtMs) ? raw.capturedAtMs : null);
+  const normalizeCommitRanges = (raw) =>
+    Array.isArray(raw)
+      ? raw.filter((entry) => entry && typeof entry.from === "string" && typeof entry.to === "string").map((entry) => ({
+          from: entry.from,
+          to: entry.to,
+        }))
+      : [];
   const gateFiles = toNullProtoRecord(snap.gate?.files);
   const gate = gateFiles
     ? {
@@ -650,6 +673,8 @@ export function readTurnSnapshot({ conversationId, turnStartStepIndex, dataDir =
         untrackedTruncated: Boolean(snap.gate?.untrackedTruncated),
         capturedAtMs: capturedAtOf(snap.gate),
         passCount: Number.isInteger(snap.gate?.passCount) ? snap.gate.passCount : null,
+        headTrackingTainted: Boolean(snap.gate?.headTrackingTainted),
+        sessionCommitRangeCount: Number.isInteger(snap.gate?.sessionCommitRangeCount) ? snap.gate.sessionCommitRangeCount : null,
       }
     : null;
   return {
@@ -661,8 +686,130 @@ export function readTurnSnapshot({ conversationId, turnStartStepIndex, dataDir =
     untrackedFiles: untrackedOf(snap),
     untrackedTruncated: Boolean(snap.untrackedTruncated),
     capturedAtMs: capturedAtOf(snap),
+    observedHead: typeof snap.observedHead === "string" ? snap.observedHead : null,
+    frozenBaseHead: typeof snap.frozenBaseHead === "string" ? snap.frozenBaseHead : null,
+    openExecCount: Number.isInteger(snap.openExecCount) && snap.openExecCount >= 0 ? snap.openExecCount : 0,
+    execBeforeHead: typeof snap.execBeforeHead === "string" ? snap.execBeforeHead : null,
+    sessionCommitRanges: normalizeCommitRanges(snap.sessionCommitRanges),
+    headTrackingActive: Boolean(snap.headTrackingActive),
+    headTrackingTainted: Boolean(snap.headTrackingTainted),
     gate,
   };
+}
+
+export function isStrictlyReadOnlyShell(toolCall, rawToolName = "") {
+  if (rawToolName === "PowerShell") {
+    return false;
+  }
+  const args = toolCall?.args;
+  if (args?.run_in_background === true) {
+    return false;
+  }
+  const cmd = typeof args?.CommandLine === "string" ? args.CommandLine : typeof args?.command === "string" ? args.command : "";
+  if (!cmd || hasUnquotedBackgroundOrSubshell(cmd)) {
+    return false;
+  }
+  return classifyCommand(cmd) === "read_only";
+}
+
+// Tracks idle external commits while clean, then permanently freezes frozenBaseHead on the first non-read-only shell
+// so detached or delayed child commits always stay bounded in [frozenBaseHead..current.head].
+export function recordShellExecStart({ conversationId, cwd, toolCall, rawToolName = "", dataDir = resolvePluginDataDir() } = {}) {
+  const filePath = resolveSessionStatePath(conversationId, dataDir);
+  if (!filePath || !cwd) {
+    return false;
+  }
+  const currentGitRoot = resolveGitRootFast(cwd);
+  try {
+    return withSessionLock(filePath, () => {
+      const prev = readSessionState(conversationId, dataDir);
+      const snap = prev?.turnSnapshot;
+      if (!snap || typeof snap !== "object" || !currentGitRoot || snap.gitRoot !== currentGitRoot) {
+        return false;
+      }
+      const nextSnap = { ...snap };
+      const nowHead = readHeadInGitRoot(snap.gitRoot);
+      const prevOpen = Number.isInteger(nextSnap.openExecCount) && nextSnap.openExecCount >= 0 ? nextSnap.openExecCount : 0;
+      const strictReadOnly = isStrictlyReadOnlyShell(toolCall, rawToolName);
+      if (nowHead === null) {
+        nextSnap.headTrackingTainted = true;
+        nextSnap.frozenBaseHead = null;
+      } else if (!nextSnap.headTrackingTainted) {
+        if (prevOpen === 0) {
+          nextSnap.observedHead = nowHead;
+          nextSnap.execBeforeHead = nowHead;
+        }
+        if (!strictReadOnly) {
+          nextSnap.headTrackingTainted = true;
+          nextSnap.frozenBaseHead =
+            prevOpen === 0 ? nowHead : typeof nextSnap.execBeforeHead === "string" ? nextSnap.execBeforeHead : null;
+        }
+      }
+      nextSnap.openExecCount = prevOpen + 1;
+      nextSnap.headTrackingActive = true;
+      atomicWriteJson(filePath, {
+        ...prev,
+        updatedAt: new Date().toISOString(),
+        turnSnapshot: nextSnap,
+      });
+      return true;
+    });
+  } catch {
+    return false;
+  }
+}
+
+export function recordShellExecEnd({ conversationId, cwd, dataDir = resolvePluginDataDir() } = {}) {
+  const filePath = resolveSessionStatePath(conversationId, dataDir);
+  if (!filePath || !cwd) {
+    return false;
+  }
+  const currentGitRoot = resolveGitRootFast(cwd);
+  try {
+    return withSessionLock(filePath, () => {
+      const prev = readSessionState(conversationId, dataDir);
+      const snap = prev?.turnSnapshot;
+      if (!snap || typeof snap !== "object" || !currentGitRoot || snap.gitRoot !== currentGitRoot) {
+        return false;
+      }
+      const nextSnap = { ...snap };
+      const prevOpen = Number.isInteger(nextSnap.openExecCount) ? nextSnap.openExecCount : 0;
+      if (prevOpen <= 0) {
+        nextSnap.headTrackingTainted = true;
+        nextSnap.frozenBaseHead = null;
+      }
+      const nextOpen = Math.max(0, prevOpen - 1);
+      nextSnap.openExecCount = nextOpen;
+      const nowHead = readHeadInGitRoot(snap.gitRoot);
+      if (nowHead === null) {
+        nextSnap.headTrackingTainted = true;
+        nextSnap.frozenBaseHead = null;
+      } else if (nextOpen === 0) {
+        const beforeHead = typeof nextSnap.execBeforeHead === "string" ? nextSnap.execBeforeHead : nextSnap.observedHead;
+        if (!nextSnap.headTrackingTainted && typeof beforeHead === "string" && beforeHead !== nowHead) {
+          const ranges = Array.isArray(nextSnap.sessionCommitRanges) ? [...nextSnap.sessionCommitRanges] : [];
+          if (ranges.length >= MAX_SESSION_COMMIT_RANGES) {
+            nextSnap.frozenBaseHead = null;
+          } else {
+            ranges.push({ from: beforeHead, to: nowHead });
+            nextSnap.sessionCommitRanges = ranges;
+            nextSnap.frozenBaseHead = beforeHead;
+          }
+          nextSnap.headTrackingTainted = true;
+        }
+        nextSnap.observedHead = nowHead;
+        nextSnap.execBeforeHead = null;
+      }
+      atomicWriteJson(filePath, {
+        ...prev,
+        updatedAt: new Date().toISOString(),
+        turnSnapshot: nextSnap,
+      });
+      return true;
+    });
+  } catch {
+    return false;
+  }
 }
 
 const statSignature = statSnapshotFile;
@@ -719,13 +866,55 @@ export function mergeShellWrittenFiles(ledger, { conversationKey, cwd, dirtyFile
     baseline?.gate && typeof baseline.gate.passCount === "number" && baseline.gate.passCount === passingAttempts.length
       ? baseline.gate
       : null;
+  const trackingClosed = Boolean(
+    baseline &&
+      baseline.headTrackingActive === true &&
+      baseline.openExecCount === 0 &&
+      current &&
+      current.gitRoot === baseline.gitRoot,
+  );
+  const headTrackingClean = Boolean(trackingClosed && baseline.headTrackingTainted !== true);
+  const taintedFrozenHead =
+    trackingClosed && baseline.headTrackingTainted === true && typeof baseline.frozenBaseHead === "string"
+      ? baseline.frozenBaseHead
+      : null;
   // Commits made this turn leave a clean tree, so the files they touched count as changed too.
   const committedSince = (head) =>
     head === null || head === current.head ? new Set() : listCommittedPaths(current.gitRoot, head, current.head);
-  const sinceTurn = current && current.gitRoot === baseline.gitRoot ? committedSince(baseline.head) : null;
-  const sinceGate = sinceTurn && activeGate ? committedSince(activeGate.head) : new Set();
+  const committedRanges = (ranges) => {
+    const out = new Set();
+    for (const range of ranges) {
+      if (range.from === range.to) {
+        continue;
+      }
+      const part = listCommittedPaths(current.gitRoot, range.from, range.to);
+      if (part === null) {
+        return null;
+      }
+      for (const relPath of part) {
+        out.add(relPath);
+      }
+    }
+    return out;
+  };
+  const sinceTurn = current && current.gitRoot === baseline.gitRoot
+    ? (headTrackingClean
+        ? committedRanges(baseline.sessionCommitRanges)
+        : taintedFrozenHead !== null
+          ? committedRanges([...baseline.sessionCommitRanges, { from: taintedFrozenHead, to: current.head }])
+          : committedSince(baseline.head))
+    : null;
+  const gateRangeStart = Number.isInteger(activeGate?.sessionCommitRangeCount) ? activeGate.sessionCommitRangeCount : 0;
+  const sinceGate = sinceTurn && activeGate
+    ? (headTrackingClean && Number.isInteger(activeGate.sessionCommitRangeCount)
+        ? committedRanges(baseline.sessionCommitRanges.slice(activeGate.sessionCommitRangeCount))
+        : taintedFrozenHead !== null && activeGate.headTrackingTainted !== true
+          ? committedRanges([...baseline.sessionCommitRanges.slice(gateRangeStart), { from: taintedFrozenHead, to: current.head }])
+          : committedSince(activeGate.head))
+    : new Set();
   if (!sinceTurn || !sinceGate) {
-    if (baseline && baseline.head !== null && (!current || current.head !== baseline.head) && (!sinceTurn || !sinceGate)) {
+    const baseHeadForCheck = taintedFrozenHead ?? baseline?.head ?? null;
+    if (baseline && baseHeadForCheck !== null && (!current || current.head !== baseHeadForCheck || headTrackingClean || taintedFrozenHead !== null) && (!sinceTurn || !sinceGate)) {
       ledger.commitNumstatUnavailable = true;
     }
     if (riskyShellExecs.length === 0 || !resolveGitRootFast(cwd)) {
@@ -860,7 +1049,36 @@ export function mergeShellWrittenFiles(ledger, { conversationKey, cwd, dirtyFile
   }
 
   if (sinceTurn.size > 0 && diffNumstat instanceof Map && baseline.head !== null) {
-    const turnNumstat = readNumstatSinceHead(current.gitRoot, baseline.head);
+    let turnNumstat = null;
+    if (headTrackingClean || taintedFrozenHead !== null) {
+      turnNumstat = new Map();
+      const mergeStatMap = (part) => {
+        if (part === null) {
+          turnNumstat = null;
+          return false;
+        }
+        for (const [relPath, stat] of part) {
+          const prev = turnNumstat.get(relPath);
+          const prevSum = prev ? prev.added + prev.deleted : -1;
+          if (stat.added + stat.deleted > prevSum) {
+            turnNumstat.set(relPath, stat);
+          }
+        }
+        return true;
+      };
+      let ok = true;
+      for (const range of baseline.sessionCommitRanges) {
+        if (range.from !== range.to && !mergeStatMap(readNumstatBetweenHeads(current.gitRoot, range.from, range.to))) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok && taintedFrozenHead !== null) {
+        mergeStatMap(readNumstatSinceHead(current.gitRoot, taintedFrozenHead));
+      }
+    } else {
+      turnNumstat = readNumstatSinceHead(current.gitRoot, baseline.head);
+    }
     if (turnNumstat === null) {
       ledger.commitNumstatUnavailable = true;
     } else {

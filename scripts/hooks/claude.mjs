@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { EXEC_TOOL_NAMES } from "../governance/constants.mjs";
 import { readFactLedgerAndSteps } from "../governance/fact-ledger.mjs";
-import { isDirectExecution, parseHookPayload, runHookCli, withTranscriptHost } from "../hook-io.mjs";
+import { recordShellExecEnd, recordShellExecStart, resolveEffectiveConversationKey } from "../governance/handoff-store.mjs";
+import { isDirectExecution, parseHookPayload, resolvePluginDataDir, runHookCli, withTranscriptHost } from "../hook-io.mjs";
 import { formatHookResponse, normalizeHookEvent, resolveHostPaths } from "../host/host-adapter.mjs";
 import { claudeDeny } from "../host/hook-response.mjs";
 import { handlePostInvocation } from "../post-invocation.mjs";
@@ -20,10 +22,33 @@ function evaluate(event) {
     case "PreInvocation": return handlePreInvocation(text);
     case "PreToolUse": {
       if (!event.toolCall) return {};
-      if (!PRE_TOOL_USE_UI_TOOLS.has(event.toolCall.name)) return handlePreToolGate(text);
+      if (!PRE_TOOL_USE_UI_TOOLS.has(event.toolCall.name)) {
+        const res = handlePreToolGate(text);
+        if (res.decision !== "deny" && EXEC_TOOL_NAMES.has(event.toolCall.name) && event.cwd) {
+          recordShellExecStart({
+            conversationId: resolveEffectiveConversationKey(event.conversationId ?? "", event.cwd),
+            cwd: event.cwd,
+            toolCall: event.toolCall,
+            rawToolName: event.raw?.tool_name ?? "",
+            dataDir: resolvePluginDataDir(),
+          });
+        }
+        return res;
+      }
       const { ledger, steps } = readFactLedgerAndSteps(event.transcriptPath, event.cwd);
       const decision = decidePreToolUseAction(event.toolCall, steps, { transcriptAvailable: ledger.transcriptAvailable });
       return { decision: decision.action, reason: decision.message };
+    }
+    case "PostToolUse":
+    case "PostToolUseFailure": {
+      if (event.toolCall && EXEC_TOOL_NAMES.has(event.toolCall.name) && event.cwd) {
+        recordShellExecEnd({
+          conversationId: resolveEffectiveConversationKey(event.conversationId ?? "", event.cwd),
+          cwd: event.cwd,
+          dataDir: resolvePluginDataDir(),
+        });
+      }
+      return {};
     }
     case "Stop":
       if (event.continuationActive) return {};

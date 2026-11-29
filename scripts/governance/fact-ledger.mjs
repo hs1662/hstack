@@ -341,21 +341,52 @@ const SHELL_NEUTRAL_BUILTINS = new Set(["cd", "pushd", "popd", "export", "set", 
 // Flags that make an otherwise read-only binary run commands or write files.
 const READ_ONLY_BINARY_WRITER_FLAG_RE = {
   find: /^-(?:exec|execdir|ok|okdir|delete|fprint|fprint0|fprintf|fls)$/,
-  rg: /^--pre(?:=|$)/,
-  tree: /^-[oR]$|^--?output(?:=|$)/,
-  file: /^-C$|^--compile$/,
-  git: /^--output(?:=|$)/,
+  rg: /^--pre(?:-glob)?(?:=|$)/,
+  tree: /^--?output(?:=|$)|^-[^-]*[oR]/,
+  file: /^--compile(?:=|$)|^-[^-]*C/,
+  git: /^(?:--output(?:=|$)|--ext-diff$|--textconv$)/,
 };
-const GIT_FLAGS_WITH_ARG = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix"]);
+const GIT_SAFE_GLOBAL_FLAGS_NOARG = new Set([
+  "--no-pager",
+  "-P",
+  "--no-optional-locks",
+  "--literal-pathspecs",
+  "--glob-pathspecs",
+  "--noglob-pathspecs",
+  "--icase-pathspecs",
+  "--no-replace-objects",
+]);
+const GIT_SAFE_GLOBAL_FLAGS_WITH_ARG = new Set(["-C"]);
+const GIT_SAFE_BRANCH_FLAGS = new Set([
+  "-a",
+  "--all",
+  "-r",
+  "--remotes",
+  "-v",
+  "-vv",
+  "--verbose",
+  "--show-current",
+  "--list",
+  "--color",
+  "--no-color",
+  "--no-abbrev",
+  "--column",
+  "--no-column",
+  "--merged",
+  "--no-merged",
+  "--contains",
+  "--no-contains",
+]);
+const GIT_SAFE_BRANCH_VALUE_FLAG_RE = /^--(?:sort|format|abbrev|color|column|contains|no-contains|merged|no-merged|points-at)=/;
 const ENV_ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const SYSTEM_PATH_ENTRY_RE = /^(?:\$PATH|\$\{PATH\}|\/usr(?:\/local)?\/s?bin|\/s?bin)$/;
 
 const NPM_BLOCKED_CONFIG_ENV_RE =
   /^(?:npm|pnpm|yarn)_config_(?:if[-_]present|script[-_]shell|userconfig|globalconfig|prefix|dir|cwd|ignore[-_]scripts|dry[-_]run)=/i;
 
-// Assignments that change which binary or code runs: PATH with a non-system dir, preload and startup hooks, GIT_*, and unsafe package-manager env configs.
+// Assignments that change which binary or code runs: PATH with a non-system dir, preload and startup hooks, GIT_*, pagers/editors, and unsafe package-manager env configs.
 function isExecHijackAssign(tok) {
-  if (/^(?:GIT_[A-Za-z0-9_]*|LD_[A-Za-z0-9_]*|DYLD_[A-Za-z0-9_]*|NODE_OPTIONS|BASH_ENV|ENV|SHELLOPTS|BASHOPTS|MAKEFLAGS|GNUMAKEFLAGS)=/.test(tok)) {
+  if (/^(?:GIT_[A-Za-z0-9_]*|LD_[A-Za-z0-9_]*|DYLD_[A-Za-z0-9_]*|NODE_OPTIONS|BASH_ENV|ENV|SHELLOPTS|BASHOPTS|MAKEFLAGS|GNUMAKEFLAGS|PAGER|MANPAGER|VISUAL|EDITOR|LESSOPEN|LESSCLOSE)=/.test(tok)) {
     return true;
   }
   if (NPM_BLOCKED_CONFIG_ENV_RE.test(tok)) {
@@ -570,6 +601,51 @@ export function splitShellSegments(commandLine) {
   return splitShellChain(commandLine).map((seg) => seg.text);
 }
 
+// Rejects background `&`, unquoted subshells/process substitutions `(`, `)`, `<(`, `>(`, and `nohup` wrappers
+// so strict read-only shell tracking never treats detached work as a synchronous idle jump.
+export function hasUnquotedBackgroundOrSubshell(commandLine) {
+  if (typeof commandLine !== "string" || commandLine.length === 0) {
+    return false;
+  }
+  const chain = splitShellChain(commandLine);
+  if (chain.some((seg) => seg.op === "&")) {
+    return true;
+  }
+  let quote = null;
+  for (let i = 0; i < commandLine.length; i += 1) {
+    const ch = commandLine[i];
+    if (quote) {
+      if (ch === "\\" && quote === '"' && i + 1 < commandLine.length) {
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (ch === "\\") {
+      return true;
+    }
+    if (ch === "(" || ch === ")") {
+      return true;
+    }
+  }
+  for (const seg of chain) {
+    const toks = tokenizeSegment(seg.text.trim());
+    const prefix = parseCommandPrefix(toks);
+    if (prefix.hasNohup || prefix.binIdx === -1) {
+      return true;
+    }
+    if (prefix.binIdx < toks.length && posix.basename(toPosix(toks[prefix.binIdx])) === "nohup") {
+      return true;
+    }
+  }
+  return false;
+}
+
 function tokenizeSegment(segment) {
   const tokens = [];
   let current = "";
@@ -589,6 +665,11 @@ function tokenizeSegment(segment) {
     }
     if (ch === "'" || ch === '"') {
       quote = ch;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < segment.length) {
+      i += 1;
+      current += segment[i];
       continue;
     }
     if (/\s/.test(ch)) {
@@ -863,6 +944,7 @@ function parseCommandPrefix(tokens) {
   let idx = 0;
   let envPytestAddopts = null;
   let envPytestCleared = false;
+  let hasNohup = false;
   const chdirs = [];
   let chdirOpaque = false;
   const applyChdirVal = (dirVal) => {
@@ -881,7 +963,7 @@ function parseCommandPrefix(tokens) {
   while (idx < tokens.length) {
     const tok = tokens[idx];
     if (isExecHijackAssign(tok)) {
-      return { binIdx: -1, chdirs, chdirOpaque: true, envPytestAddopts: null, envPytestCleared: false };
+      return { binIdx: -1, chdirs, chdirOpaque: true, envPytestAddopts: null, envPytestCleared: false, hasNohup };
     }
     if (tok === "!" || tok === "(" || ENV_ASSIGN_RE.test(tok)) {
       if (tok.startsWith("PYTEST_ADDOPTS=")) {
@@ -892,6 +974,9 @@ function parseCommandPrefix(tokens) {
       continue;
     }
     if (SHELL_WRAPPERS.has(tok)) {
+      if (tok === "nohup") {
+        hasNohup = true;
+      }
       const valueFlags = WRAPPER_FLAGS_WITH_ARG[tok];
       const valueChars = WRAPPER_VALUE_SHORT_CHARS[tok];
       const noargChars = WRAPPER_NOARG_SHORT_CHARS[tok];
@@ -901,7 +986,7 @@ function parseCommandPrefix(tokens) {
         const arg = tokens[idx];
         // `env -S` splits its argument into a whole new command line.
         if (tok === "env" && (arg === "-S" || arg === "--split-string" || arg.startsWith("--split-string=") || isExecHijackAssign(arg))) {
-          return { binIdx: -1, chdirs, chdirOpaque: true, envPytestAddopts: null, envPytestCleared: false };
+          return { binIdx: -1, chdirs, chdirOpaque: true, envPytestAddopts: null, envPytestCleared: false, hasNohup };
         }
         if (tok === "env" && (arg === "-" || arg === "--ignore-environment")) {
           envPytestAddopts = null;
@@ -925,10 +1010,10 @@ function parseCommandPrefix(tokens) {
           continue;
         }
         if (tok === "sudo" && SUDO_NON_EXEC_LONG_FLAGS.has(arg)) {
-          return { binIdx: -1, chdirs, chdirOpaque: true, envPytestAddopts: null, envPytestCleared: false };
+          return { binIdx: -1, chdirs, chdirOpaque: true, envPytestAddopts: null, envPytestCleared: false, hasNohup };
         }
         if (tok === "env" && ENV_NON_EXEC_LONG_FLAGS.has(arg)) {
-          return { binIdx: -1, chdirs, chdirOpaque: true, envPytestAddopts: null, envPytestCleared: false };
+          return { binIdx: -1, chdirs, chdirOpaque: true, envPytestAddopts: null, envPytestCleared: false, hasNohup };
         }
         if (arg === "--") {
           idx += 1;
@@ -942,7 +1027,7 @@ function parseCommandPrefix(tokens) {
           if (!arg.startsWith("-")) {
             break;
           }
-          return { binIdx: -1, chdirs, chdirOpaque: true, envPytestAddopts: null, envPytestCleared: false };
+          return { binIdx: -1, chdirs, chdirOpaque: true, envPytestAddopts: null, envPytestCleared: false, hasNohup };
         }
         if (valueFlags && valueFlags.has(arg)) {
           const val = tokens[idx + 1];
@@ -977,7 +1062,7 @@ function parseCommandPrefix(tokens) {
           for (let k = 1; k < arg.length; k += 1) {
             const ch = arg[k];
             if (tok === "sudo" && SUDO_NON_EXEC_SHORT_CHARS.has(ch)) {
-              return { binIdx: -1, chdirs, chdirOpaque: true, envPytestAddopts: null, envPytestCleared: false };
+              return { binIdx: -1, chdirs, chdirOpaque: true, envPytestAddopts: null, envPytestCleared: false, hasNohup };
             }
             if (tok === "env" && ch === "i") {
               envPytestAddopts = null;
@@ -995,7 +1080,7 @@ function parseCommandPrefix(tokens) {
               } else if (tok === "env" && ch === "u") {
                 applyEnvUnset(val);
               } else if (tok === "env" && ch === "S") {
-                return { binIdx: -1, chdirs, chdirOpaque: true, envPytestAddopts: null, envPytestCleared: false };
+                return { binIdx: -1, chdirs, chdirOpaque: true, envPytestAddopts: null, envPytestCleared: false, hasNohup };
               }
               break;
             }
@@ -1023,7 +1108,7 @@ function parseCommandPrefix(tokens) {
     }
     break;
   }
-  return { binIdx: idx, chdirs, chdirOpaque, envPytestAddopts, envPytestCleared };
+  return { binIdx: idx, chdirs, chdirOpaque, envPytestAddopts, envPytestCleared, hasNohup };
 }
 
 function skipCommandPrefix(tokens) {
@@ -1060,22 +1145,28 @@ function classifySingleSegment(segment) {
     let subIdx = idx + 1;
     while (subIdx < tokens.length) {
       const arg = tokens[subIdx];
-      // `-c core.fsmonitor=…` and `--config-env` make even `git status` run a command.
-      if (arg === "-c" || arg.startsWith("--config-env")) {
-        return "other";
-      }
-      if (GIT_FLAGS_WITH_ARG.has(arg)) {
+      if (GIT_SAFE_GLOBAL_FLAGS_WITH_ARG.has(arg)) {
         subIdx += 2;
         continue;
       }
-      if (arg.startsWith("-")) {
+      if (GIT_SAFE_GLOBAL_FLAGS_NOARG.has(arg)) {
         subIdx += 1;
         continue;
+      }
+      // Block `-c...`, `--config-env...`, `--exec-path...`, `--git-dir...`, `-p/--paginate`, etc.
+      if (arg.startsWith("-")) {
+        return "other";
       }
       break;
     }
     const subcommand = tokens[subIdx] ?? "";
     if (READ_ONLY_GIT_SUBCOMMANDS.has(subcommand) && !hasFileRedirect) {
+      if (subcommand === "branch") {
+        const branchArgs = tokens.slice(subIdx + 1);
+        if (!branchArgs.every((a) => GIT_SAFE_BRANCH_FLAGS.has(a) || GIT_SAFE_BRANCH_VALUE_FLAG_RE.test(a))) {
+          return "other";
+        }
+      }
       return "read_only";
     }
     return "other";
@@ -3790,6 +3881,26 @@ export function statSnapshotFile(gitRoot, relPath, { fsOps = null } = {}) {
   }
 }
 
+export function readHeadInGitRoot(gitRoot) {
+  if (!gitRoot) {
+    return null;
+  }
+  try {
+    return execFileSync("git", ["rev-parse", "-q", "--verify", "HEAD"], {
+      cwd: gitRoot,
+      timeout: SNAPSHOT_GIT_TIMEOUT_MS,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch (err) {
+    // An unborn HEAD exits 1 with no output; anything else leaves the snapshot unusable.
+    if (err?.status === 1 && String(err.stdout ?? "").trim().length === 0) {
+      return "";
+    }
+    return null;
+  }
+}
+
 // Cheap working-tree fingerprint: separates tracked changes (`-uno`) from untracked code files (`ls-files`)
 // so 2,000+ untracked code files degrade only untracked diffing while keeping tracked file edits exact.
 export function snapshotWorkingTree(cwd) {
@@ -3809,19 +3920,9 @@ export function snapshotWorkingTree(cwd) {
   } catch {
     return null;
   }
-  let head = "";
-  try {
-    head = execFileSync("git", ["rev-parse", "-q", "--verify", "HEAD"], {
-      cwd: gitRoot,
-      timeout: SNAPSHOT_GIT_TIMEOUT_MS,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
-  } catch (err) {
-    // An unborn HEAD exits 1 with no output; anything else leaves the snapshot unusable.
-    if (err?.status !== 1 || String(err.stdout ?? "").trim().length > 0) {
-      return null;
-    }
+  const head = readHeadInGitRoot(gitRoot);
+  if (head === null) {
+    return null;
   }
   const files = Object.create(null);
   const docFiles = Object.create(null);
@@ -3916,6 +4017,24 @@ export function listCommittedPaths(gitRoot, fromHead, toHead) {
       { cwd: gitRoot, timeout: SNAPSHOT_GIT_TIMEOUT_MS, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
     );
     return new Set(out.split("\0").filter(Boolean));
+  } catch {
+    return null;
+  }
+}
+
+export function readNumstatBetweenHeads(gitRoot, fromHead, toHead) {
+  const numstat = new Map();
+  if (!gitRoot || fromHead === null || toHead === null) {
+    return numstat;
+  }
+  try {
+    const out = execFileSync(
+      "git",
+      ["-c", "core.quotepath=false", "diff", "--no-renames", "--numstat", "-z", fromHead || EMPTY_TREE_SHA, toHead || EMPTY_TREE_SHA, "--"],
+      { cwd: gitRoot, timeout: SNAPSHOT_GIT_TIMEOUT_MS, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
+    );
+    parseNumstatOutput(out, gitRoot, numstat, true);
+    return numstat;
   } catch {
     return null;
   }

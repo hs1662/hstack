@@ -47,7 +47,7 @@ export function resolveHostPaths(host = detectHost(), env = process.env) {
 
 const claudeEvents = new Map([
   ["SessionStart", "SessionStart"], ["UserPromptSubmit", "PreInvocation"], ["PreToolUse", "PreToolUse"],
-  ["PostToolUse", "PostToolUse"], ["Stop", "Stop"],
+  ["PostToolUse", "PostToolUse"], ["PostToolUseFailure", "PostToolUseFailure"], ["Stop", "Stop"],
 ]);
 
 // raw is the wire record, not a reconstructed subset. Canonical fields are a separate
@@ -62,11 +62,12 @@ export function normalizeHookEvent(host, raw) {
   }
   const hookEventName = host === "claude-code" && claudeEvents.get(raw.hook_event_name);
   if (!hookEventName) return null;
+  const isPostTool = hookEventName === "PostToolUse" || hookEventName === "PostToolUseFailure";
   return { host, raw, hookEventName, cwd: raw.cwd, transcriptPath: raw.transcript_path,
     conversationId: raw.session_id, lastUserInput: raw.prompt, toolResponse: raw.tool_response,
-    response: hookEventName === "PostToolUse" ? raw.tool_response : raw.last_assistant_message,
+    response: isPostTool ? raw.tool_response : raw.last_assistant_message,
     toolCall: normalizeClaudeTool(raw.tool_name, raw.tool_input) ??
-      (hookEventName === "PostToolUse" ? { name: raw.tool_name, args: raw.tool_input } : undefined),
+      (isPostTool ? { name: raw.tool_name, args: raw.tool_input } : undefined),
     continuationActive: raw.stop_hook_active === true,
     ...(hookEventName === "Stop" ? { terminationReason: "NO_TOOL_CALL" } : {}) };
 }
