@@ -38,7 +38,7 @@ description: 프롬프트 한 마디로 작업을 나누고 실행 방식을 정
   1. `integrate`가 `idle`이면 `graph status`로 Run 상태를 본다.
   2. Run이 `completed`일 때만 `graph land --allow dirty-nonoverlap`으로 착륙한다. 현재 브랜치가 `main`, `master` 또는 원격 기본 브랜치면 `--mode branch --branch hstack/<runId>`를 붙인다.
   3. `completed`가 아니면 `ham_plan({action:"converge", run_id:runId})`를 부른다. 서버가 Run을 직접 읽으므로 실패 목록은 넘기지 않는다. `converge`는 재계획을 포함해 턴당 4회까지다.
-  4. `decision=repair`면 `units=`에 쉼표로 나열된 단위마다 `inject-repair`를 부른다. 수리 작업자를 실행하고 다시 통합한다. `decision=land`면 완료 상태를 확인하고 2번을 따른다.
+  4. `decision=repair`면 반복 수리 때마다 `graph status`를 다시 읽고, `units=`의 각 논리 ID를 `state.logicalOutputMap[logicalId]`로 현재 물리 노드 ID로 바꿔 `inject-repair`의 `node`에 넘긴다. 수리 작업자를 실행하고 다시 통합한다. `decision=land`면 완료 상태를 확인하고 2번을 따른다.
 
 ## 멈추는 조건
 

@@ -1,0 +1,8 @@
+{
+  "name": "hstack-local",
+  "description": "Install hstack from this local checkout.",
+  "owner": { "name": "hs1662" },
+  "plugins": [
+    { "name": "hstack", "source": "./", "description": "Local checkout of hstack" }
+  ]
+}

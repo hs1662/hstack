@@ -1,5 +1,8 @@
 import { issueMcpContext } from "./mcp-session.mjs";
 
+// Only this router-owned result permits UserPromptSubmit to block a turn.
+export const CLAUDE_DOCTOR_BLOCK = Object.freeze({ decision: "block", reason: "hstack doctor 탐침을 확인했습니다." });
+
 export const claudeDeny = reason => ({ hookSpecificOutput: { hookEventName: "PreToolUse",
   permissionDecision: "deny", permissionDecisionReason: reason } });
 
@@ -29,6 +32,7 @@ function preTool(raw, result) {
 export function formatHookResponse(event, result = {}) {
   if (event?.host === "antigravity") return result;
   if (event?.host !== "claude-code") return {};
+  if (event.hookEventName === "PreInvocation" && result === CLAUDE_DOCTOR_BLOCK) return result;
   if (event.hookEventName === "PreToolUse") return preTool(event.raw, result);
   const context = (result.injectSteps ?? []).map(step => step.systemMessage?.systemMessage)
     .filter(text => typeof text === "string" && text.length > 0)

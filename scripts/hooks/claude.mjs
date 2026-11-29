@@ -76,6 +76,8 @@ function evaluate(event) {
 
 export function handleClaude(stdin, expectedEvent) {
   const raw = parseHookPayload(stdin);
+  // A tool call whose payload cannot be read is refused; every other event stays fail-open.
+  if (!raw && expectedEvent === "PreToolUse") return claudeDeny("도구 호출 입력을 읽지 못했습니다.");
   if (expectedEvent && expectedEvent !== raw?.hook_event_name) return {};
   const event = normalizeHookEvent("claude-code", raw);
   return event ? withTranscriptHost(event.host, () => formatHookResponse(event, evaluate(event))) : {};

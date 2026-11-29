@@ -1,5 +1,8 @@
 #!/usr/bin/env node
 
+import { lstatSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { CLAUDE_DOCTOR_BLOCK } from "./host/hook-response.mjs";
 import { appendAuditRecord } from "./governance/audit-log.mjs";
 import { readGovernanceConfig, resolveAutonomyMode, resolveHamMode } from "./governance/config.mjs";
 import {
@@ -101,6 +104,29 @@ export function shouldAutoChallengePrompt(promptText) {
   return { matched: true, signals };
 }
 
+function armedDoctorProbe(payload, prompt, dataDir) {
+  const nonce = typeof prompt === "string" && /^\/ham-mode doctor-probe ([0-9a-f]{32})$/.exec(prompt.trim())?.[1];
+  if (!nonce) return null;
+  try {
+    const base = join(dataDir, "doctor", nonce);
+    if (!lstatSync(`${base}.arm`).isFile()) return null;
+    const raw = payload.raw ?? payload;
+    const receipt = { keys: Object.keys(raw).sort(), prompt };
+    if (payload.host !== "claude-code") receipt.invocationNum = raw.invocationNum ?? raw.invocation_num;
+    // Exclusive creation elects one recipient even if two hooks see the same arm.
+    writeFileSync(`${base}.out`, JSON.stringify(receipt) + "\n", { flag: "wx", mode: 0o600 });
+    try {
+      unlinkSync(`${base}.arm`);
+    } catch (err) {
+      unlinkSync(`${base}.out`);
+      throw err;
+    }
+    return payload.host === "claude-code" ? CLAUDE_DOCTOR_BLOCK : { terminationBehavior: "terminate" };
+  } catch {
+    return null;
+  }
+}
+
 export function handlePreInvocation(stdinText, options = {}) {
   const payload = parseHookPayload(stdinText, "PreInvocation");
   if (!payload) {
@@ -114,6 +140,10 @@ export function handlePreInvocation(stdinText, options = {}) {
   }
 
   const dataDir = options?.dataDir ?? resolvePluginDataDir();
+  const rawPrompt = payload.lastUserInput ?? payload.last_user_input;
+  const probe = armedDoctorProbe(payload, rawPrompt, dataDir);
+  if (probe) return probe;
+
   const rawConversationId = payload.conversationId ?? payload.conversation_id;
   const conversationId = typeof rawConversationId === "string" ? rawConversationId.trim() : "";
   const cwd = typeof payload.cwd === "string" && payload.cwd.trim().length > 0 ? payload.cwd : "";
@@ -121,7 +151,6 @@ export function handlePreInvocation(stdinText, options = {}) {
   const effectiveCid = resolveEffectiveConversationKey(conversationId, cwd);
 
   const isClaude = payload.host === "claude-code";
-  const rawPrompt = payload.lastUserInput ?? payload.last_user_input;
   // Claude fires UserPromptSubmit for a finished background task too; the transcript reader keeps that inside the turn.
   const opensTurn = !(isClaude && isHostGeneratedPrompt(rawPrompt));
   const claudeLoaded =

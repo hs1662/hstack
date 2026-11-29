@@ -17,7 +17,7 @@ const bytes = (text) => Buffer.byteLength(text, "utf8");
 test("P9 the skill body stays small and names the steps the model must follow", () => {
   assert.ok(bytes(skill) <= 6000, `${bytes(skill)} bytes`);
   assert.match(skill, /^---\nname: ham-mode\ndescription: .+\n---\n/);
-  for (const phrase of ["worktreePath", "converge", "재설계", "graph land --allow dirty-nonoverlap", "ERR_HAM_WRITES_BEFORE_PLAN"]) assert.ok(skill.includes(phrase), phrase);
+  for (const phrase of ["worktreePath", "state.logicalOutputMap", "converge", "재설계", "graph land --allow dirty-nonoverlap", "ERR_HAM_WRITES_BEFORE_PLAN"]) assert.ok(skill.includes(phrase), phrase);
 });
 
 test("P10 the skill body and both injections read as Korean", () => {
