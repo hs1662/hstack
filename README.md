@@ -85,6 +85,11 @@ claude --plugin-dir /path/to/hstack
 
 `--plugin-dir <path>` loads a plugin from a directory or `.zip` for that session only, and you can repeat it (`--plugin-dir A --plugin-dir B.zip`). Nothing is installed. Run `/mcp` inside the session to confirm that the `gate` server connected.
 
+hstack needs two things in every Claude Code session.
+
+- **Load the plugin.** Install hstack globally, or start the session with `claude --plugin-dir /root/work/hstack`. After a global install, `claude plugin list` shows `hstack` as `enabled`.
+- **Show thinking summaries.** Set `"showThinkingSummaries": true` in `~/.claude/settings.json`. Claude Code then shows the Korean thinking, and hstack can check the language of the thinking. In non-interactive `-p` runs, pass `--thinking-display summarized` instead.
+
 ### Claude hooks
 
 `./.claude-plugin/hooks.json` routes four events through `scripts/hooks/claude.mjs`.

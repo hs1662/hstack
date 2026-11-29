@@ -85,6 +85,11 @@ claude --plugin-dir /path/to/hstack
 
 `--plugin-dir <path>`는 디렉터리나 `.zip`에서 플러그인을 그 세션에만 불러오며, 여러 번 쓸 수 있습니다(`--plugin-dir A --plugin-dir B.zip`). 설치는 하지 않습니다. 세션 안에서 `/mcp`를 실행해 `gate` 서버가 연결됐는지 확인하세요.
 
+Claude Code 세션마다 두 가지가 필요합니다.
+
+- **플러그인 로드.** hstack을 전역 설치하거나 `claude --plugin-dir /root/work/hstack`으로 세션을 시작하세요. 전역 설치 후에는 `claude plugin list`에 `hstack`이 `enabled`로 표시됩니다.
+- **사고 요약 표시.** `~/.claude/settings.json`에 `"showThinkingSummaries": true`를 설정하세요. 그러면 Claude Code가 한국어 사고를 표시하고, hstack이 사고 언어를 감시할 수 있습니다. 비대화형 `-p` 실행에서는 대신 `--thinking-display summarized`를 넘기세요.
+
 ### Claude 훅
 
 `./.claude-plugin/hooks.json`은 네 가지 이벤트를 `scripts/hooks/claude.mjs`로 보냅니다.
