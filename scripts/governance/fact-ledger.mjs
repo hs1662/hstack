@@ -3218,7 +3218,8 @@ function scanTranscriptToLedger(filePath, cwd, gitRoot, onUserInput = null, turn
         } else if (pending.kind === "gate") {
           if (claude && normStatus !== "DONE") return true;
           const verdict = parseGateVerdictFromText(typeof parsed.content === "string" ? parsed.content : "");
-          if (claude && verdict === "SKIPPED_NO_SESSION") return true;
+          // A skipped gate checked nothing, so it never counts as the turn's gate on either host.
+          if (verdict === "SKIPPED_NO_SESSION") return true;
           pending.entry.verdict = verdict;
           pending.entry.passed = PASSING_VERDICTS.has(verdict);
         } else if (pending.kind === "user_vote") {

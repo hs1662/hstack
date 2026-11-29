@@ -543,7 +543,6 @@ describe("unified stop.mjs orchestrator with continuationActive: false", () => {
       VERDICT_HEADERS.PASS,
       VERDICT_HEADERS.PASS_WITH_WARNING,
       VERDICT_HEADERS.PASS_WITH_DEGRADATION,
-      VERDICT_HEADERS.SKIPPED_NO_SESSION,
     ]) {
       const transcriptPath = join(dir, `pass-${header.length}-${Math.random().toString(36).slice(2)}.jsonl`);
       writeFileSync(
@@ -597,6 +596,32 @@ describe("unified stop.mjs orchestrator with continuationActive: false", () => {
     );
     assert.equal(roProc.status, 0);
     assert.deepEqual(JSON.parse(roProc.stdout), {});
+  });
+
+  it("does not let a skipped verify_completion stand in for the post-write gate", () => {
+    const dataDir = createTempDir("hstack-stop-skipped-data-");
+    const transcriptPath = join(createTempDir("hstack-stop-skipped-"), "transcript_full.jsonl");
+    writeFileSync(
+      transcriptPath,
+      toJsonl([
+        { step_index: 0, type: "USER_INPUT", content: "수정해 줘" },
+        { step_index: 1, type: "PLANNER_RESPONSE", tool_calls: [{ name: "edit_file", args: { Path: "/repo/src/a.mjs" } }] },
+        { step_index: 2, type: "GENERIC", status: "DONE", content: "ok" },
+        { step_index: 3, type: "PLANNER_RESPONSE", tool_calls: [{ name: GATE_TOOL_NAME, args: {} }] },
+        { step_index: 4, type: "GENERIC", status: "DONE", content: `${VERDICT_HEADERS.SKIPPED_NO_SESSION}\n세션 기록 경로가 없어 완료 검증을 생략했습니다.` },
+        { step_index: 5, type: "PLANNER_RESPONSE", content: "수정을 마쳤습니다." },
+      ]),
+      "utf8",
+    );
+    const proc = runHookSubprocess(
+      STOP_HOOK_SCRIPT,
+      JSON.stringify({ hookEventName: "Stop", transcriptPath, cwd: "/repo", continuationActive: false, executionNum: 0, terminationReason: "NO_TOOL_CALL" }),
+      { env: { ...process.env, PLUGIN_DATA: dataDir } },
+    );
+    assert.equal(proc.status, 0);
+    const out = JSON.parse(proc.stdout);
+    assert.equal(out.decision, "continue");
+    assert.ok(out.reason.startsWith(GATE_STOP_MARKER));
   });
 });
 
