@@ -300,11 +300,19 @@ test("Claude UserPromptSubmit for a mid-turn task notification keeps the turn-st
     write(readOnlyTurn);
     assert.deepEqual(runHook("Stop", { stop_hook_active: false }), {});
 
-    // The kept snapshot still dates a shell edit made after the notification.
+    // The kept snapshot is the turn-start one: an edit made before the notification still counts.
+    // A snapshot retaken at the notification would already hold the edit and call the same turn clean.
+    const nextPrompt = { type: "user", message: { role: "user", content: "값을 바꿔 줘" } };
+    write([...readOnlyTurn, nextPrompt]);
+    runHook("UserPromptSubmit", { prompt: "값을 바꿔 줘" });
     writeFileSync(join(repo, "app.mjs"), "export const x = 2;\n");
+    const editedBeforeNotification = [...readOnlyTurn, nextPrompt, ...shell("b3", "sed -i 's/1/2/' app.mjs")];
+    write(editedBeforeNotification);
+    runHook("UserPromptSubmit", { prompt: notification });
     write([
-      ...readOnlyTurn.slice(0, -1),
-      ...shell("b3", "sed -i 's/1/2/' app.mjs"),
+      ...editedBeforeNotification,
+      { type: "user", origin: { kind: "task-notification" }, message: { role: "user", content: notification } },
+      ...shell("b4", "git ls-files | wc -l"),
       { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "값을 수정했습니다." }] } },
     ]);
     assert.equal(runHook("Stop", { stop_hook_active: false }).decision, "block");
