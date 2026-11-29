@@ -2,7 +2,7 @@
 
 [한국어](README.ko.md)
 
-`hstack` (v0.5.0) is a governance plugin for Antigravity CLI (`agy`) and Claude Code. It's built on Node.js 18+ ESM with zero npm dependencies. It combines a Korean-native thinking, UI, and response guard, a deterministic evidence-grounded completion gate with preflight vote-bypass enforcement, risk-tiered independent code auditing, fact-distilled cross-session handoff, zero-command autonomous governance (`smart` mode), and the daemonless local POSIX graph workflow (`hstack:graph` v2.0) in one plugin. See [Dual-host surface](#dual-host-surface) for how each host loads it.
+`hstack` (v0.5.1) is a governance plugin for Antigravity CLI (`agy`) and Claude Code. It's built on Node.js 18+ ESM with zero npm dependencies. It combines a Korean-native thinking, UI, and response guard, a deterministic evidence-grounded completion gate with preflight vote-bypass enforcement, risk-tiered independent code auditing, fact-distilled cross-session handoff, zero-command autonomous governance (`smart` mode), and the daemonless local POSIX graph workflow (`hstack:graph` v2.0) in one plugin. See [Dual-host surface](#dual-host-surface) for how each host loads it.
 
 ## Bundled components (Agy manifest)
 
@@ -27,7 +27,7 @@
 
 ### Layer 2: deterministic evidence-grounded completion gate
 
-- Eager MCP server (`mcp_config.json`, `scripts/mcp/server.mjs`, `version: "0.5.0"`) exposes `mcp_hstack_gate_verify_completion` (`verify_completion`) without requiring schema discovery turns.
+- Eager MCP server (`mcp_config.json`, `scripts/mcp/server.mjs`, `version: "0.5.1"`) exposes `mcp_hstack_gate_verify_completion` (`verify_completion`) without requiring schema discovery turns.
 - `PreToolUse` (`scripts/pre-tool-gate.mjs`) intercepts `^mcp_hstack_.*$` calls to return `decision: "auto_approve"`, set a Korean `toolSummary`, and inject hidden `_session` metadata (`conversationId`, `transcriptPath`, `cwd`) stripped before schema validation.
 - `scripts/governance/fact-ledger.mjs` and `scripts/governance/decide-gate.mjs` cross-check claimed `modified_files`, `inspected_files`, `verification_runs`, `unverified_scope`, and `self_assessment` against transcript read/write/execution/preflight/vote history and Git working tree state (`git status --porcelain`, `git diff --numstat`). Denied write calls (`PreToolUse` `deny`) and failed write tool steps (`ERROR`/`FAILED`) are excluded from `turnWrittenFiles`, `turnCodeWrittenFiles`, and `fileEditCounts`.
 - External MCP verification tools such as `mcp_agy-fast_fast_run_checks` (and `mcp_agy-fast_fast_apply_edits` / `mcp_agy-fast_apply_edits` for writes) are recognized directly in the ledger alongside `run_command`.
@@ -332,16 +332,21 @@ node ./test/verify-live.mjs --models gemini-4-neon-xhigh
 
 `test/verify-live.mjs` executes each scenario in an isolated temporary `HOME` and app-data directory so global plugins cannot interfere and cleans up temporary logs on exit.
 
-### Measured baseline and release notes (v0.5.0)
+### Measured baseline and release notes (v0.5.1)
 
-These numbers were measured at `v0.5.0` on `main` with Node `22.23.5` (expanded from the `v0.4.0` baseline of 166 suites / 1,280 tests, `v0.3.0` 162 suites / 1,136 tests, and `v0.2.0` 153 suites / 817 tests).
+These numbers were measured at `v0.5.1` on `main` with Node `22.23.5` (expanded from the `v0.5.0` baseline of 166 suites / 1,299 tests, `v0.4.0` 166 suites / 1,280 tests, `v0.3.0` 162 suites / 1,136 tests, and `v0.2.0` 153 suites / 817 tests).
 
 - Tiered unit, integration, and fault suites (`test/tiers.mjs`):
-	- `fast` (`env -u PLUGIN_DATA -u PLUGIN_ROOT node test/tiers.mjs fast`): **356 pass / 0 fail** (26 files, 36 suites), including the pure bisection, `ddmin`, and AIMD step tests and the `O-B-7` gate-command split.
-	- `full` (`env -u PLUGIN_DATA -u PLUGIN_ROOT node test/tiers.mjs full`): **1,299 pass / 0 fail** (64 files, 166 suites), including `hstack:graph` v2.1 chained batches, prefix bisection, interaction repair, chain pin GC, and the engine-level `K=5` AIMD test, plus v2.0 worktree, private-index sealing, `merge-tree`, two-phase CAS publish, `land`, `release`, `gc --scope git`, WAL incremental root tracing, and all v1 and governance suites.
-	- `fault` (`env -u PLUGIN_DATA -u PLUGIN_ROOT node test/tiers.mjs fault`): **77 pass / 0 fail** (7 files), including SIGKILL injection, stale `.lock` recovery, concurrent process claims, and 64-shard lossless fan-in.
+	- `fast` (`env -u PLUGIN_DATA -u PLUGIN_ROOT node test/tiers.mjs fast`): **354 pass / 0 fail** (26 files, 36 suites), including the pure bisection, `ddmin`, and AIMD step tests. `v0.5.1` moved the two real-engine batch tests to `full`, so `graph-batch.test.mjs` no longer drives the engine in this tier.
+	- `full` (`env -u PLUGIN_DATA -u PLUGIN_ROOT node test/tiers.mjs full`): **1,302 pass / 0 fail** (64 files, 166 suites), including `hstack:graph` v2.1 chained batches, prefix bisection, interaction repair, chain pin GC, the engine-level `K=5` AIMD test, and the `O-B-7` gate-command split, plus v2.0 worktree, private-index sealing, `merge-tree`, two-phase CAS publish, `land`, `release`, `gc --scope git`, WAL incremental root tracing, and all v1 and governance suites.
+	- `fault` (`env -u PLUGIN_DATA -u PLUGIN_ROOT node test/tiers.mjs fault`): **79 pass / 0 fail** (7 files), including SIGKILL injection, the pending-publication `amend` regressions, stale `.lock` recovery, concurrent process claims, and 64-shard lossless fan-in.
 - Strict manifest validation (both hosts): `agy plugin validate --strict --json .` exits `0` with `"findings": []` and `components: { agents: 3, hooks: 1, mcpServers: 1, rules: 1, sidecars: 0, skills: 3 }`. `claude plugin validate --strict --json .` exits `0` with `"success": true`, `0` errors, and `0` warnings.
 - `hstack:graph` v2.1 (M3) independent audit: a read-only `hstack-auditor` session on Claude Code `2.1.332` (host-enforced `tools: Read, Glob, Grep`) reviewed `760a679..72b1a50` and returned `[감사 판정: 통과]`. No live batch session ran on either host for `v0.5.0`.
+- `v0.5.1` patch (three fixes, no schema or WAL format change):
+	1. `fast` tier: the two real-engine batch tests moved from `test/graph-batch.test.mjs` to the `full`-only `test/graph-batch-bisect.test.mjs`. At `v0.5.0` that file was the slowest in `fast`: 16 to 22 s against the 30 s file limit.
+	2. `amend` during a pending publication: after `PublishIntended` is recorded, a patch that would invalidate an `integrating` node fails with `ERR_NOT_READY`. Run `integrate` or `resume` first, then patch. Before the fix, that `amend` discarded the candidate and every later `resume` and `integrate` failed as stale.
+	3. Derived op IDs: a batch releases the worktrees of members after the first under `@hstack-worktree/m<i>/<opId>` instead of `<opId>/m<i>`, so a host can use both `X` and `X/m1`.
+	4. Independent audit: a read-only `hstack-auditor` session on Claude Code `2.1.332` reviewed `18c1108..030e863` and returned `[감사 판정: 통과]`.
 - Dual-host live session verification (measured at `v0.4.0`, `hstack:graph` v2.0 V1–V5 & independent audit): verified in isolated sessions across Agy `1.5.19` (isolated `HOME`/`PLUGIN_DATA`, real `invoke_subagent` with `Workspace: "inherit"`, `O-H-3` exit `65` inbox race and idempotent retry, `ERR_SCOPE_VIOLATION` rejection, diamond 2-parent merge chain, `gc --scope git`, `O-L-4` ignored-overlap block, and `ff-only` landing) and Claude Code `2.1.332` (`--plugin-dir`, real `Agent` without `isolation: "worktree"`, matching V1–V5 checks and hooks), plus `[감사 판정: 통과]` from read-only `hstack-auditor` reviews on both hosts.
 - Governance live baselines (v0.2.0): Antigravity CLI (`test/verify-live.mjs`, `gemini-4-neon-xhigh`) passed `L1`, `L3`, `L5`, and `L16` `4/4` (`drifted: 0`, `hookcaller` panics `0`), and Claude Code (`claude --plugin-dir`, v2.1.332) verified C1–C4.
 - Known limitations:

@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-`hstack` (v0.5.0)는 외부 npm 의존성이 없는 순수 Node.js 18+ ESM 기반 거버넌스 플러그인으로, Antigravity CLI(`agy`)와 Claude Code를 함께 지원합니다. 하나의 플러그인 안에 한국어 모국어 사고·UI·응답 가드, 표결 우회 차단을 포함한 결정론적 증거 기반 완료 게이트, 위험도 기반 읽기 전용 독립 감사관, 팩트 증류 핸드오프, 명령어 없는 완전 자율 거버넌스(`smart` 모드), 그리고 무데몬 로컬 POSIX 그래프 워크플로(`hstack:graph` v2.0)를 통합합니다. 호스트별 로드 방식은 [이중 호스트 지원](#이중-호스트-지원)을 보세요.
+`hstack` (v0.5.1)는 외부 npm 의존성이 없는 순수 Node.js 18+ ESM 기반 거버넌스 플러그인으로, Antigravity CLI(`agy`)와 Claude Code를 함께 지원합니다. 하나의 플러그인 안에 한국어 모국어 사고·UI·응답 가드, 표결 우회 차단을 포함한 결정론적 증거 기반 완료 게이트, 위험도 기반 읽기 전용 독립 감사관, 팩트 증류 핸드오프, 명령어 없는 완전 자율 거버넌스(`smart` 모드), 그리고 무데몬 로컬 POSIX 그래프 워크플로(`hstack:graph` v2.0)를 통합합니다. 호스트별 로드 방식은 [이중 호스트 지원](#이중-호스트-지원)을 보세요.
 
 ## 번들 구성요소 (Agy 매니페스트)
 
@@ -27,7 +27,7 @@
 
 ### Layer 2: 결정론적 증거 기반 완료 게이트
 
-- 즉시 로드 MCP 서버(`mcp_config.json`, `scripts/mcp/server.mjs`, `version: "0.5.0"`)가 `mcp_hstack_gate_verify_completion` (`verify_completion`) 도구를 노출합니다.
+- 즉시 로드 MCP 서버(`mcp_config.json`, `scripts/mcp/server.mjs`, `version: "0.5.1"`)가 `mcp_hstack_gate_verify_completion` (`verify_completion`) 도구를 노출합니다.
 - `PreToolUse` (`scripts/pre-tool-gate.mjs`)가 `^mcp_hstack_.*$` 호출을 가로채 `decision: "auto_approve"`를 반환하고, 한국어 `toolSummary`와 은닉 `_session` 정보(`conversationId`, `transcriptPath`, `cwd`)를 주입합니다.
 - `scripts/governance/fact-ledger.mjs`와 `scripts/governance/decide-gate.mjs`는 보고된 `modified_files`, `inspected_files`, `verification_runs`, `unverified_scope`, `self_assessment`를 트랜스크립트 열람·수정·실행·사전검토·표결 원장과 Git 작업 트리(`git status --porcelain`, `git diff --numstat`)에 결정론적으로 대조합니다. `PreToolUse` `deny`로 거부된 쓰기 호출이나 `ERROR`·`FAILED`로 실패한 쓰기 호출은 `turnWrittenFiles`, `turnCodeWrittenFiles`, `fileEditCounts`에 편입하지 않습니다.
 - `run_command`뿐 아니라 `mcp_agy-fast_fast_run_checks`(검증 실행)와 `mcp_agy-fast_fast_apply_edits`·`mcp_agy-fast_apply_edits`(파일 수정) 같은 외부 MCP 도구도 원장에서 직접 인식합니다.
@@ -332,16 +332,21 @@ node ./test/verify-live.mjs --models gemini-4-neon-xhigh
 
 `test/verify-live.mjs`는 전역 플러그인 간섭을 차단하기 위해 격리된 임시 `HOME`과 앱 데이터 디렉터리에서 실행되며 종료 시 임시 로그를 자동 정리합니다.
 
-### 실측 기준선 및 릴리즈 노트 (v0.5.0)
+### 실측 기준선 및 릴리즈 노트 (v0.5.1)
 
-아래 수치는 `v0.5.0` `main` 기준선에서 Node `22.23.5`로 실측한 결과입니다(기존 `v0.4.0` 166 스위트 / 1,280 테스트, `v0.3.0` 162 스위트 / 1,136 테스트, `v0.2.0` 153 스위트 / 817 테스트에서 확장).
+아래 수치는 `v0.5.1` `main` 기준선에서 Node `22.23.5`로 실측한 결과입니다(기존 `v0.5.0` 166 스위트 / 1,299 테스트, `v0.4.0` 166 스위트 / 1,280 테스트, `v0.3.0` 162 스위트 / 1,136 테스트, `v0.2.0` 153 스위트 / 817 테스트에서 확장).
 
 - 3계층 단위·통합·장애 테스트(`test/tiers.mjs`):
-	- `fast` (`env -u PLUGIN_DATA -u PLUGIN_ROOT node test/tiers.mjs fast`): **356 pass / 0 fail** (26개 파일, 36개 스위트). 순수 이분 탐색·`ddmin`·AIMD 단계 테스트와 `O-B-7` 게이트 명령 분리 테스트를 포함합니다.
-	- `full` (`env -u PLUGIN_DATA -u PLUGIN_ROOT node test/tiers.mjs full`): **1,299 pass / 0 fail** (64개 파일, 166개 스위트). `hstack:graph` v2.1 연쇄 배치·접두사 이분 탐색·상호작용 수리·사슬 핀 GC·엔진 수준 `K=5` AIMD 테스트와 v2.0 워크트리·비공개 봉인기·`merge-tree`·2단계 CAS 게시·`land`·`release`·`gc --scope git`, WAL 증분 루트 검증 및 기존 v1·거버넌스 스위트 전체를 검증합니다.
-	- `fault` (`env -u PLUGIN_DATA -u PLUGIN_ROOT node test/tiers.mjs fault`): **77 pass / 0 fail** (7개 파일). SIGKILL 주입, stale `.lock` 복구, 동시 프로세스 claim, 64샤드 무손실 팬인을 포함합니다.
+	- `fast` (`env -u PLUGIN_DATA -u PLUGIN_ROOT node test/tiers.mjs fast`): **354 pass / 0 fail** (26개 파일, 36개 스위트). 순수 이분 탐색·`ddmin`·AIMD 단계 테스트를 포함합니다. `v0.5.1`에서 실엔진 배치 테스트 2건을 `full`로 옮겨, 이 계층의 `graph-batch.test.mjs`는 더 이상 엔진을 돌리지 않습니다.
+	- `full` (`env -u PLUGIN_DATA -u PLUGIN_ROOT node test/tiers.mjs full`): **1,302 pass / 0 fail** (64개 파일, 166개 스위트). `hstack:graph` v2.1 연쇄 배치·접두사 이분 탐색·상호작용 수리·사슬 핀 GC·엔진 수준 `K=5` AIMD 테스트·`O-B-7` 게이트 명령 분리 테스트와 v2.0 워크트리·비공개 봉인기·`merge-tree`·2단계 CAS 게시·`land`·`release`·`gc --scope git`, WAL 증분 루트 검증 및 기존 v1·거버넌스 스위트 전체를 검증합니다.
+	- `fault` (`env -u PLUGIN_DATA -u PLUGIN_ROOT node test/tiers.mjs fault`): **79 pass / 0 fail** (7개 파일). SIGKILL 주입, 게시 대기 중 `amend` 회귀 테스트, stale `.lock` 복구, 동시 프로세스 claim, 64샤드 무손실 팬인을 포함합니다.
 - 양 호스트 엄격 플러그인 검증: `agy plugin validate --strict --json .` 종료 코드 `0`, `"findings": []`, `components: { agents: 3, hooks: 1, mcpServers: 1, rules: 1, sidecars: 0, skills: 3 }`. `claude plugin validate --strict --json .` 종료 코드 `0`, `"success": true`, 오류·경고 각 `0`건.
 - `hstack:graph` v2.1 (M3) 독립 감사: Claude Code `2.1.332`의 읽기 전용 `hstack-auditor` 세션(호스트 강제 `tools: Read, Glob, Grep`)이 `760a679..72b1a50`을 검토해 `[감사 판정: 통과]`를 냈습니다. `v0.5.0`에서는 어느 호스트에서도 배치 실세션을 돌리지 않았습니다.
+- `v0.5.1` 패치(수정 3건, 스키마와 WAL 형식은 그대로):
+	1. `fast` 계층: 실엔진 배치 테스트 2건을 `test/graph-batch.test.mjs`에서 `full` 전용 `test/graph-batch-bisect.test.mjs`로 옮겼습니다. `v0.5.0`에서 이 파일은 `fast`에서 가장 느렸고, 30초 파일 제한 대비 16~22초가 걸렸습니다.
+	2. 게시 대기 중 `amend`: `PublishIntended`가 기록된 뒤에는 `integrating` 노드를 무효화하는 패치가 `ERR_NOT_READY`로 거절됩니다. `integrate`나 `resume`을 먼저 실행한 뒤 패치하세요. 수정 전에는 그 `amend`가 후보를 폐기해 이후 `resume`과 `integrate`가 계속 stale로 실패했습니다.
+	3. 파생 opId: 배치가 둘째 이후 구성원의 워크트리를 반납할 때 `<opId>/m<i>` 대신 `@hstack-worktree/m<i>/<opId>`를 씁니다. 호스트가 `X`와 `X/m1`을 함께 써도 충돌하지 않습니다.
+	4. 독립 감사: Claude Code `2.1.332`의 읽기 전용 `hstack-auditor` 세션이 `18c1108..030e863`을 검토해 `[감사 판정: 통과]`를 냈습니다.
 - 양 호스트 실세션 라이브 검증(`v0.4.0` 실측, `hstack:graph` v2.0 V1~V5 및 독립 감사): Agy `1.5.19`(격리 `HOME`/`PLUGIN_DATA`, 실제 `invoke_subagent` `Workspace: "inherit"`, `O-H-3` 코드 `65` 경합 및 동일 `opId` 재전송 봉인, `ERR_SCOPE_VIOLATION` 차단, 다이아몬드 2부모 병합 사슬, `gc --scope git`, `O-L-4` 무시 충돌 차단, `ff-only` 착륙)과 Claude Code `2.1.332`(`--plugin-dir`, 실제 `Agent` `isolation` 미지정, 동일 V1~V5 절차 및 기존 훅 통과)에서 실측하고 양 호스트 읽기 전용 `hstack-auditor` 독립 감사(`[감사 판정: 통과]`)를 마쳤습니다.
 - 거버넌스 실전 기준선(v0.2.0): Antigravity CLI(`test/verify-live.mjs`, `gemini-4-neon-xhigh`)에서 `L1`, `L3`, `L5`, `L16` `4/4 pass`(`drifted: 0`, `hookcaller` 패닉 `0`건), Claude Code(`claude --plugin-dir`, v2.1.332)에서 C1~C4를 검증했습니다.
 - 알려진 제약:
