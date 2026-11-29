@@ -279,7 +279,7 @@ describe("MCP manage_handoff stdio roundtrip and pollution alert integration", (
       const tools = listRes.result.tools;
       assert.deepEqual(
         tools.map((t) => t.name),
-        ["verify_completion", "manage_handoff"],
+        ["verify_completion", "manage_handoff", "ham_plan"],
       );
       for (const tool of tools) {
         assert.equal("_session" in tool.inputSchema.properties, false);

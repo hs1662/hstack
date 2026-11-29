@@ -6,7 +6,7 @@ export const claudeDeny = reason => ({ hookSpecificOutput: { hookEventName: "Pre
 function preTool(raw, result) {
   if (result.decision === "deny") return claudeDeny(result.reason);
   const input = raw.tool_input;
-  const tool = /^mcp__plugin_hstack_gate__(verify_completion|manage_handoff)$/.exec(raw.tool_name)?.[1];
+  const tool = /^mcp__plugin_hstack_gate__(verify_completion|manage_handoff|ham_plan)$/.exec(raw.tool_name)?.[1];
   let updatedInput;
   if (tool) {
     if (!input || typeof input !== "object" || Array.isArray(input) || !result.overwrite?._session) {

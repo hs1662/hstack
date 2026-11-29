@@ -22,6 +22,7 @@ import {
   unpinSnapshot,
 } from "../governance/handoff-store.mjs";
 import { resolveAuditEscalationMode } from "../governance/risk-classifier.mjs";
+import { runHamPlan } from "../ham/plan.mjs";
 import { isDirectExecution } from "../hook-io.mjs";
 import { consumeMcpContext } from "../host/mcp-session.mjs";
 import { detectHost } from "../host/host-adapter.mjs";
@@ -166,6 +167,65 @@ export function buildManageHandoffTool() {
   };
 }
 
+const pathList = (description) => ({ type: "array", items: { type: "string" }, description });
+
+export function buildHamPlanTool() {
+  return {
+    name: "ham_plan",
+    description: "ham-mode 작업을 쿼크로 나눠 받아 티어를 계산하고 이 턴의 계획으로 저장합니다. 명령은 실행하지 않습니다.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["action", "quark"],
+      properties: {
+        action: { type: "string", enum: ["plan"], description: "계획을 계산해 저장합니다." },
+        quark: {
+          type: "object",
+          additionalProperties: false,
+          required: ["goal", "units"],
+          description: "끝났을 때의 목표와 쓰기 단위 목록입니다. 직렬화 크기는 16,384바이트 이하입니다.",
+          properties: {
+            goal: { type: "string", description: "끝났을 때 참이어야 하는 한 문장입니다." },
+            constraints: { type: "array", items: { type: "string" }, description: "깨면 안 되는 제약입니다." },
+            assumptions: {
+              type: "array",
+              description: "틀리면 계획이 무너지는 전제와 그것을 뒤집을 확인 방법입니다.",
+              items: { type: "object", additionalProperties: false, required: ["claim", "falsifier"],
+                properties: { claim: { type: "string" }, falsifier: { type: "string" } } },
+            },
+            units: {
+              type: "array",
+              description: "쓰기 단위 16개까지입니다. 읽기만 하는 일은 단위가 아닙니다.",
+              items: {
+                type: "object",
+                additionalProperties: false,
+                required: ["id", "writeScope"],
+                properties: {
+                  id: { type: "string", description: "소문자로 시작하는 32자 이하 식별자입니다." },
+                  writeScope: pathList("바꿀 저장소 상대 경로입니다."),
+                  readScope: pathList("읽기만 하는 저장소 상대 경로입니다."),
+                  dependsOn: { type: "array", items: { type: "string" }, description: "먼저 끝나야 하는 단위 id입니다." },
+                  gateArgv: { type: "array", items: { type: "string" }, description: "통과하면 단위가 끝난 것으로 보는 명령 인자 배열입니다." },
+                  oracleScope: pathList("gateArgv가 읽는 테스트 경로입니다. gateArgv가 있으면 필수입니다."),
+                  expect: { type: "string", enum: ["red", "green"], description: "새 동작이면 red, 동작 보존이면 green입니다." },
+                  timeoutMs: { type: "integer" },
+                  estimatedMinutes: { type: "integer", description: "단위가 둘 이상이면 적습니다." },
+                  prompt: { type: "string", description: "작업자 지시문입니다. 비우면 목표와 경로로 채웁니다." },
+                },
+              },
+            },
+            signals: {
+              type: "object",
+              additionalProperties: false,
+              properties: { publicApi: { type: "boolean" }, stateMachine: { type: "boolean" }, schema: { type: "boolean" } },
+            },
+          },
+        },
+      },
+    },
+  };
+}
+
 function isStringArray(value) {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
 }
@@ -292,7 +352,8 @@ export function createMcpServerHandler(options = {}) {
   const verifyTool = buildVerifyCompletionTool(schemaRegister);
   const handoffTool = buildManageHandoffTool();
   const claude = detectHost() === "claude-code";
-  const tools = [verifyTool, handoffTool];
+  const hamPlanTool = buildHamPlanTool();
+  const tools = [verifyTool, handoffTool, hamPlanTool];
   if (claude) {
     for (const tool of tools) {
       tool.inputSchema.properties._hstackContext = { type: "string", description: "호스트 전용 필드입니다. 생략하세요." };
@@ -667,6 +728,17 @@ export function createMcpServerHandler(options = {}) {
         // Only the redeemed session reaches the legacy handlers, never a caller-supplied _session.
         args = { ...publicArgs, _session: session };
       }
+      if (toolName === "ham_plan") {
+        const { _session, toolSummary: _ignored, ...publicArgs } = args && typeof args === "object" && !Array.isArray(args) ? args : {};
+        const session = _session && typeof _session === "object" && !Array.isArray(_session) ? _session : null;
+        return runHamPlan({ args: publicArgs, session, dataDir, host: detectHost() })
+          .then((text) => makeRpcResult(id, { content: [{ type: "text", text }], isError: false }))
+          .catch((err) => {
+            process.stderr.write(`[hstack-gate] ham_plan error: ${err?.message ?? String(err)}\n`);
+            return makeRpcResult(id, { content: [{ type: "text", text: "HAM-PLAN v1 error=ERR_HAM_INTERNAL\n- 계획 처리 중 내부 오류가 났습니다." }], isError: false });
+          });
+      }
+
       if (toolName === "verify_completion") {
         try {
           return makeRpcResult(id, handleVerifyCompletion(args));
@@ -725,6 +797,7 @@ export function createMcpServerHandler(options = {}) {
 export function startMcpStdioServer(options = {}) {
   const handleMessage = createMcpServerHandler(options);
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  let pending = Promise.resolve();
 
   rl.on("line", (line) => {
     const trimmed = line.trim();
@@ -735,13 +808,16 @@ export function startMcpStdioServer(options = {}) {
     try {
       parsed = JSON.parse(trimmed);
     } catch {
-      process.stdout.write(`${JSON.stringify(makeRpcError(null, -32700, "Parse error"))}\n`);
+      pending = pending.then(() => process.stdout.write(`${JSON.stringify(makeRpcError(null, -32700, "Parse error"))}\n`));
       return;
     }
+    // ham_plan answers asynchronously; the chain keeps responses in request order.
     const response = handleMessage(parsed);
-    if (response !== null) {
-      process.stdout.write(`${JSON.stringify(response)}\n`);
-    }
+    pending = pending.then(() => response).then((value) => {
+      if (value !== null) {
+        process.stdout.write(`${JSON.stringify(value)}\n`);
+      }
+    });
   });
 
   rl.on("error", (err) => {

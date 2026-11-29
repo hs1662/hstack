@@ -2,6 +2,7 @@ import { posix } from "node:path";
 
 export const GATE_TOOL_NAME = "mcp_hstack_gate_verify_completion";
 export const HANDOFF_TOOL_NAME = "mcp_hstack_gate_manage_handoff";
+export const HAM_TOOL_NAME = "mcp_hstack_gate_ham_plan";
 export const SUBAGENT_TOOL_NAME = "invoke_subagent";
 
 export const AUDITOR_AGENT_NAME = "hstack-auditor";

@@ -8,7 +8,7 @@ import { resolvePluginDataDir } from "../hook-io.mjs";
 
 // Issued at PreToolUse but redeemed only after the user answers the permission prompt.
 const TTL_MS = 30 * 60_000;
-const tools = new Set(["verify_completion", "manage_handoff"]);
+const tools = new Set(["verify_completion", "manage_handoff", "ham_plan"]);
 const digest = token => createHash("sha256").update(token).digest("hex");
 const fresh = mtimeMs => Math.abs(Date.now() - mtimeMs) < TTL_MS;
 const owned = stat => !process.getuid || stat.uid === process.getuid();

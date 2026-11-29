@@ -225,7 +225,7 @@ describe("scripts/mcp/server.mjs stdio JSON-RPC roundtrip", () => {
       assert.deepEqual(pingRes.result, {});
 
       const listRes = await client.request("tools/list");
-      assert.equal(listRes.result.tools.length, 2);
+      assert.equal(listRes.result.tools.length, 3);
       const tool = listRes.result.tools.find((t) => t.name === "verify_completion");
       const handoffTool = listRes.result.tools.find((t) => t.name === "manage_handoff");
       assert.ok(tool);

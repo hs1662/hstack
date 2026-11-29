@@ -12,6 +12,7 @@ import {
   CHALLENGER_ROLE_LABEL,
   CHALLENGER_SESSION_MARKER,
   EXEC_TOOL_NAMES,
+  HAM_TOOL_NAME,
   HANDOFF_TOOL_NAME,
   MCP_VERIFICATION_TOOL_NAMES,
   PENDING_CHALLENGER_DENY_REASON,
@@ -47,6 +48,7 @@ import {
 const HSTACK_MCP_TOOL_RE = /^mcp_hstack_.*$/;
 const GATE_TOOL_SUMMARY = "증거 기반 완료 검증 실행";
 const HANDOFF_TOOL_SUMMARY = "팩트 증류 컨텍스트 핸드오프 처리";
+const HAM_TOOL_SUMMARY = "작업 분해와 티어 판정";
 const MAX_EXISTING_READ_BYTES = 2 * 1024 * 1024;
 const CHALLENGER_GUIDANCE_LINE =
   "위 작업 경로의 실제 파일과 호출 관계를 직접 읽고 사용자의 유도 전제에 동조하지 않은 채 근거(`파일:줄`) 기반 반론과 지정 판정 태그로만 보고하라.";
@@ -462,7 +464,15 @@ export function handlePreToolGate(stdinText, options = {}) {
     return { decision: "allow" };
   }
 
-  const toolSummary = toolName === HANDOFF_TOOL_NAME ? HANDOFF_TOOL_SUMMARY : GATE_TOOL_SUMMARY;
+  // A plan steers writes, so read-only review sessions may not make one.
+  if (toolName === HAM_TOOL_NAME) {
+    const sessionRole = resolveSessionRole(transcriptPath, options);
+    if (sessionRole === "auditor" || sessionRole === "challenger" || sessionRole === "unknown") {
+      return { decision: "deny", reason: READ_ONLY_ROLE_WRITE_DENY_REASON };
+    }
+  }
+
+  const toolSummary = toolName === HANDOFF_TOOL_NAME ? HANDOFF_TOOL_SUMMARY : toolName === HAM_TOOL_NAME ? HAM_TOOL_SUMMARY : GATE_TOOL_SUMMARY;
 
   return {
     decision: "auto_approve",

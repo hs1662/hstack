@@ -1,4 +1,4 @@
-import { GATE_TOOL_NAME, HANDOFF_TOOL_NAME } from "../governance/constants.mjs";
+import { GATE_TOOL_NAME, HAM_TOOL_NAME, HANDOFF_TOOL_NAME } from "../governance/constants.mjs";
 
 // Claude scopes a plugin server as plugin:<plugin>:<server>, then escapes ':' to '_'.
 const aliases = new Map(Object.entries({
@@ -7,6 +7,7 @@ const aliases = new Map(Object.entries({
   TodoWrite: "todo_write", TaskCreate: "task_create", TaskUpdate: "task_update", AskUserQuestion: "ask_question",
   mcp__plugin_hstack_gate__verify_completion: GATE_TOOL_NAME,
   mcp__plugin_hstack_gate__manage_handoff: HANDOFF_TOOL_NAME,
+  mcp__plugin_hstack_gate__ham_plan: HAM_TOOL_NAME,
 }));
 
 export function normalizeClaudeTool(nativeName, input) {

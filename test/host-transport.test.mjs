@@ -100,9 +100,13 @@ test("P12 registered Agy PreInvocation carries the explicit ham guidance as a sy
   assert.equal(Buffer.byteLength(step.systemMessage.systemMessage, "utf8"), 424);
 });
 
-test("only the two packaged MCP names replace forged session data without granting permission", () => {
+test("only the three packaged MCP names replace forged session data without granting permission", () => {
   const input = { action: "list", extra: { keep: ["all"] }, toolSummary: "forge", _session: { cwd: "forged", evil: true }, _hstackContext: "forged" };
-  for (const tool of ["verify_completion", "manage_handoff"]) {
+  // ham_plan steers writes, so an unreadable session role is refused before any reference is issued.
+  assert.equal(echo("PreToolUse", { tool_name: "mcp__plugin_hstack_gate__ham_plan", tool_input: input }).hookSpecificOutput?.permissionDecision, "deny");
+  writeFileSync(path, `${JSON.stringify({ type: "user", sessionId: "real-session", message: { role: "user", content: "점검해 줘" } })}\n`);
+  after(() => rmSync(path, { force: true }));
+  for (const tool of ["verify_completion", "manage_handoff", "ham_plan"]) {
     const output = echo("PreToolUse", { tool_name: `mcp__plugin_hstack_gate__${tool}`, tool_input: input });
     const token = output.hookSpecificOutput?.updatedInput?._hstackContext;
     assert.deepEqual(consumeMcpContext(tool, token, dir), { conversationId: "real-session", cwd: dir, transcriptPath: path });
@@ -119,6 +123,23 @@ test("only the two packaged MCP names replace forged session data without granti
     "auto_approve");
   const missing = echo("PreToolUse", { tool_name: "mcp__plugin_hstack_gate__manage_handoff", session_id: "", tool_input: input });
   assert.equal(missing.hookSpecificOutput.permissionDecision, "deny");
+});
+
+test("F3 the Claude server refuses ham_plan with a forged or missing session reference", async () => {
+  const saved = process.env.HSTACK_HOST;
+  process.env.HSTACK_HOST = "claude";
+  try {
+    const handle = createMcpServerHandler({ dataDir: dir });
+    for (const _hstackContext of ["forged", undefined]) {
+      const res = await handle({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "ham_plan",
+        arguments: { action: "plan", quark: { goal: "x", units: [] }, _hstackContext, _session: { cwd: dir, transcriptPath: path, conversationId: "real-session" } } } });
+      assert.equal(res.result.isError, true);
+      assert.match(res.result.content[0].text, /Claude 세션/);
+    }
+  } finally {
+    if (saved === undefined) delete process.env.HSTACK_HOST;
+    else process.env.HSTACK_HOST = saved;
+  }
 });
 
 test("registered Claude hooks preserve native agent input, distinguish ordinary allow and denial", () => {

@@ -9,6 +9,9 @@
         },
         "manage_handoff": {
           "eager": true
+        },
+        "ham_plan": {
+          "eager": true
         }
       }
     }
