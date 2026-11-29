@@ -116,10 +116,13 @@ function isStandaloneEnglishSentenceSpan(line, offset, matchLength, wordCount) {
   return (before.length === 0 || /[.!?]$/.test(before)) && /^[.!?]/.test(after);
 }
 
+const startsUppercase = (word) => /^[A-Z]/.test(word);
+
 function isEmbeddedTermPart(part, words) {
   return (
     words.length > 0 &&
-    words.length <= MAX_EMBEDDED_TERM_WORDS &&
+    // A product name capitalizes every word at any length; english_run still catches 8+ word runs.
+    (words.length <= MAX_EMBEDDED_TERM_WORDS || words.every(startsUppercase)) &&
     !PROSE_OPENER_RE.test(part) &&
     !hasEnglishProseFunctionWord(words)
   );

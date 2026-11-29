@@ -967,3 +967,37 @@ describe("regression: short Korean answers built around English product names", 
     }
   });
 });
+
+describe("regression: Korean lines that name a product of four or more words", () => {
+  const inReport = (line) =>
+    [
+      "배포 절차를 정리했다. 먼저 저장소를 받아 의존성을 설치하고 테스트를 돌린 뒤 결과를 확인한다.",
+      line,
+      "마지막으로 비밀 값이 로그에 남지 않는지 확인하고 작업을 마친다. 문제는 발견되지 않았다.",
+    ].join("\n");
+
+  it("passes a Korean answer with a line naming a long Title Case product", () => {
+    for (const line of [
+      "Visual Studio Code Remote Development 확장으로 접속했다.",
+      "Microsoft Azure Active Directory 연동은 다음 주에 한다.",
+      "Google Cloud Workload Identity Federation 설정으로 Anthropic API 를 호출한다.",
+      "GitHub Actions OpenID Connect 토큰을 Google Cloud Security Token Service 로 교환한다.",
+    ]) {
+      assert.equal(analyzeField("content", inReport(line)).status, "korean", `expected korean in a report for: ${line}`);
+      assert.equal(analyzeField("content", line).status, "korean", `expected korean alone for: ${line}`);
+    }
+  });
+
+  it("still flags Title Case English sentences and long English runs on such a line", () => {
+    for (const line of [
+      "I Checked The Whole File Carefully 그리고 고쳤다.",
+      "그리고 I Will Now Fix The Rest Of It 이라고 썼다.",
+      "결과는 Fixed Parser Crash Added Regression Tests Updated Docs 로 정리했다.",
+    ]) {
+      assert.equal(analyzeField("content", inReport(line)).status, "drifted", `expected drifted in a report for: ${line}`);
+    }
+    for (const line of ["그리고 I Will Now Fix The Parser 라고 썼다.", "The Parser Crash Is Fixed Now 라고 보고했다."]) {
+      assert.equal(analyzeField("content", line).status, "drifted", `expected drifted alone for: ${line}`);
+    }
+  });
+});
