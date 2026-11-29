@@ -70,6 +70,18 @@ const KO_REASONING_KOREAN_RE = new RegExp(
 const EN_REASONING_KOREAN_RE =
   /\b(?:keep|do|write|leave)\s+(?:(?:your|the|internal)\s+)?(?:thinking|reasoning|thoughts?|steps?|checklists?)\s+(?:in|into)\s+korean\b/gi;
 
+// Korean for a part of the output that is not reply prose leaves an English reply request standing,
+// unless that part is to be explained in Korean, which is Korean prose again.
+const KO_SCOPED_TARGET =
+  "(?:주석|코멘트|커밋(?:\\s*메시지)?|제목|(?:변수|함수|파일|브랜치|테스트)\\s*(?:이름|명)|로그(?:\\s*메시지)?|(?:에러|오류)\\s*메시지|문자열|독스트링|라벨|레이블)";
+const KO_EXPLAIN_ACTION = "(?:설명|요약|분석|정리|해설|해석|검토|리뷰|답|대답|응답|말|알려|보여)";
+const KO_SCOPED_KOREAN_RE = new RegExp(
+  `${KO_SCOPED_TARGET}[은는을를이가도만]?\\s*(?:(?:꼭|반드시|모두|전부|항상|다)\\s*)?(?:한국어|한글|국문)로(?:만|도|은|는)?(?!\\s*(?:[가-힣]{1,8}\\s+)?${KO_EXPLAIN_ACTION})`,
+  "g",
+);
+const EN_SCOPED_KOREAN_RE =
+  /(?<!\b(?:explain|describe|summari[sz]e|discuss|review|analy[sz]e|answer|reply\s+to|respond\s+to|tell\s+me\s+about)\s+(?:[a-z]{1,20}\s+){0,3})\b(?:comments?|docstrings?|commit\s+messages?|titles?|headings?|(?:variable|function|file|branch|test)\s+names?|logs?|(?:log|error)\s+messages?|labels?|strings?)\s+(?:in|into|to)\s+korean\b/gi;
+
 const KO_KOREAN_OUTPUT_REQUEST_RE = new RegExp(
   `(?:한국어|한글|국문)로(?:만|도|은|는)?\\s*(?:(?<=\\s)(?!${FOREIGN_LANG_KO}${KO_RO_PARTICLE}\\s)(?!(?:한국어|한글|국문)로(?:만|도|은|는)?\\s)(?!왜\\s*|자꾸만?\\s*)[가-힣A-Za-z0-9·/_-]{1,32}\\s+){0,2}(?:(?:요약|분석|설명|작성|정리|번역|출력|답변|대답|응답)\\s*${KO_REQUEST_NOUN_ENDING}|(?:고쳐|말해|답해|답하|써|바꿔|옮겨|옮기|알려|보여)(?:\\s*(?:줘요|줘|주세요|주실래요|주시겠어요|주시겠습니까|주실\\s*수|줄래요|줄래|줄\\s*수|주십시오|라|달라)|세요(?!\\?)|시오|십시오|(?=$|[.!,;\\n])|요(?=$|[.!,;\\s]))|(?:해\\s*(?:줘요|줘|주세요|주실래요|주시겠어요|주시겠습니까|주실\\s*수|줄래요|줄래|줄\\s*수|주십시오|라|달라)|해주세요|해줘요|해줘|해라|하세요(?!\\?)|하시오|하십시오|해(?=$|[.!,;\\n])|해요(?=$|[.!,;\\s])))` +
     `|(?:${KO_REQUEST_NOUN_ACTION}|번역(?:본|문)|요약(?:본|문)|초안)(?:\\s*언어)?(?:[은는도만이가]|[을를]|\\s*:)?\\s*(?:(?<=\\s)(?!(?:한국어|한글|국문)로(?:만|도|은|는)?\\s)(?!왜\\s*|자꾸만?\\s*)[가-힣A-Za-z0-9·/_-]{1,32}\\s+){0,2}(?:한국어|한글|국문)로(?:만|도|은|는)?(?:요?(?=$|[.!,;\\n])|\\s*${KO_REQUEST_NOUN_ENDING})`,
@@ -382,7 +394,9 @@ export function isExplicitEnglishOutputRequest(rawText) {
     .replace(/？/g, "?")
     .replace(INTERNAL_DOT_RE, "·")
     .replace(KO_REASONING_KOREAN_RE, DESCRIPTIVE_MASK)
-    .replace(EN_REASONING_KOREAN_RE, DESCRIPTIVE_MASK);
+    .replace(EN_REASONING_KOREAN_RE, DESCRIPTIVE_MASK)
+    .replace(KO_SCOPED_KOREAN_RE, DESCRIPTIVE_MASK)
+    .replace(EN_SCOPED_KOREAN_RE, DESCRIPTIVE_MASK);
   const { unnegated, negatedLangs } = stripNegatedClausesAndCollectLangs(normalizedBody);
 
   const sentences = [];

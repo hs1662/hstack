@@ -918,3 +918,48 @@ describe("regression: translating English source material", () => {
     }
   });
 });
+
+describe("regression: Korean requested for one part of an English reply", () => {
+  it("keeps the English reply request when Korean is asked only for comments, titles, or commit messages", () => {
+    for (const input of [
+      "영어로 답해 줘. 코드 주석은 한국어로 써 줘",
+      "영어로 답해 줘, 주석은 한국어로 써 줘",
+      "영어로 답변해 줘. 커밋 메시지는 한국어로 작성해 줘",
+      "영어로 설명해 줘. 제목만 한국어로 해 줘",
+      "Answer in English, but write the code comments in Korean.",
+      "Please reply in English and write comments in Korean.",
+      "Reply in English, with comments in Korean.",
+    ]) {
+      assert.equal(isExplicitEnglishOutputRequest(input), true, `Expected true for: ${input}`);
+    }
+
+    const steps = [
+      makeStep(0, "USER_INPUT", { content: "<USER_REQUEST>\n영어로 답해 줘. 코드 주석은 한국어로 써 줘\n</USER_REQUEST>" }),
+      makeStep(1, "PLANNER_RESPONSE", {
+        thinking: "먼저 요청대로 답변은 영어로 쓰고 코드 주석만 한국어로 작성하자.",
+        content: "The parser now rejects empty input, and the regression test covers that case.",
+      }),
+    ];
+    assert.deepEqual(decideStopAction(steps, { terminationReason: "NO_TOOL_CALL" }), {
+      action: "noop",
+      reason: "content_exempt",
+    });
+  });
+
+  it("still lets a Korean request for the reply itself, or for explaining a part, cancel the English request", () => {
+    for (const input of [
+      "영어로 답해 줘. 아니 그냥 한국어로 답해 줘",
+      "영어로 번역해 줘. 설명은 한국어로 해 줘",
+      "영어로 답해 줘. 주석은 한국어로 설명해 줘",
+      "영어로 답해 줘. 주석을 한국어로 자세히 설명해 줘",
+      "영어로 답해 줘. 주석 말고 한국어로 답해 줘",
+      "영어로 번역해 줘. 주석은 한국어로 쓰고 답변도 한국어로 해 줘",
+      "Answer in English. Actually, reply in Korean.",
+      "Answer in English, but explain the comments in Korean.",
+      "Translate this into English, but summarize the error messages in Korean.",
+      "영어로 답하지 말고 주석도 한국어로 써 줘",
+    ]) {
+      assert.equal(isExplicitEnglishOutputRequest(input), false, `Expected false for: ${input}`);
+    }
+  });
+});
