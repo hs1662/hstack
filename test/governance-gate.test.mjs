@@ -428,6 +428,30 @@ describe("decideGate exceptions E1-E8", () => {
     assert.equal(falsePassStillBlocked.passed, false);
   });
 
+  it("E7: deadlock escape never clears R1 or R4, which a corrected report clears", () => {
+    const threeRejects = Array.from({ length: 3 }, (_, i) => ({ stepIndex: 6 + i, verdict: "REJECT", passed: false }));
+    const res = decideGate(
+      makeInput({
+        modified_files: ["src/app.mjs"],
+        inspected_files: ["src/app.mjs", "src/never-read.mjs"],
+        verification_runs: [],
+        unverified_scope: ["일부 경로 미확인"],
+      }),
+      {
+        ledger: makeLedger({
+          turnWrittenFiles: new Set(["src/app.mjs", "src/hidden.mjs"]),
+          turnCodeWrittenFiles: new Set(["src/app.mjs", "src/hidden.mjs"]),
+          turnGateAttempts: threeRejects,
+        }),
+        gitLedger: makeGitLedger({ gitDirtyFiles: new Set(["src/app.mjs", "src/hidden.mjs"]) }),
+        testInfra: { hasTestSuite: true, indicators: ["test/"] },
+      },
+    );
+    assert.equal(res.verdict, "REJECT");
+    assert.equal(res.passed, false);
+    assert.deepEqual(res.blockedRules, ["R1_UNREAD_INSPECTED", "R4_UNREPORTED_MODIFIED"]);
+  });
+
   it("E8: missing session skips gate cleanly with SKIPPED_NO_SESSION", () => {
     const res = decideGate(makeInput(), { sessionMissing: true, register: "audit" });
     assert.equal(res.verdict, "SKIPPED_NO_SESSION");

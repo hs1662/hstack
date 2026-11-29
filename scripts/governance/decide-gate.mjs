@@ -1932,6 +1932,9 @@ function normalizePathList(items, cwd, gitRoot) {
   return out;
 }
 
+// Rules a corrected report cannot clear: a run that cannot be repeated, a failure that stays red, a missing user vote.
+const DEADLOCK_ESCAPE_RULES = new Set(["R2_STALE_VERIFICATION", "R3_CONCEALED_FAILURE", "R9_PREFLIGHT_UNVOTED"]);
+
 const FILLER_UNVERIFIED_RE =
   /^(?:없음|없습니다|없어요|해당\s*없음|해당\s*사항\s*없음|특이\s*사항\s*없음|누락\s*없음|누락된\s*항목\s*없음|제외\s*항목\s*없음|미검증\s*항목\s*없음|미검증\s*범위\s*없음|별도\s*없음|별도\s*제한\s*없음|추가\s*없음|none|n\/a|na|nil|null|nothing|no\s+gaps|no\s+issues)(?:\s*(?:\([^()]*\)|\[[^[\]]*\]))*[.!?,;:~·\s]*$/i;
 
@@ -2466,7 +2469,11 @@ export function decideGate(input = {}, context = {}) {
   const isOnlyPreflightUnvotedBlock =
     blockedRules.length === 1 && blockedRules[0] === "R9_PREFLIGHT_UNVOTED";
   const canDegradeStandard =
-    blockedRules.length > 0 && priorRejects >= 3 && effectiveUnverifiedScope.length >= 1 && !claimsAnyPass;
+    blockedRules.length > 0 &&
+    blockedRules.every((rule) => DEADLOCK_ESCAPE_RULES.has(rule)) &&
+    priorRejects >= 3 &&
+    effectiveUnverifiedScope.length >= 1 &&
+    !claimsAnyPass;
   const canDegradePreflightOnly =
     isOnlyPreflightUnvotedBlock && priorRejects >= 3 && effectiveUnverifiedScope.length >= 1;
   const needsIndependentAudit =
