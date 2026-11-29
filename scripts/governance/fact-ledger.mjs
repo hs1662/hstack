@@ -3993,6 +3993,7 @@ export function readGitLedger(cwd) {
     dirtyFilesAvailable: false,
     diffNumstat: new Map(),
     numstatUnavailable: false,
+    uncountedFiles: new Set(),
     gitBranch: "",
     gitHead: "",
   };
@@ -4088,13 +4089,15 @@ export function readGitLedger(cwd) {
       }
     }
 
+    // Only a turn that wrote one of these lacks its line count; the risk classifier checks the overlap.
+    const uncountedFiles = new Set();
     for (const relPath of untrackedFiles) {
       if (isExemptDocOrAssetPath(relPath) || diffNumstat.has(relPath)) {
         continue;
       }
       const lines = countTextFileLinesLightweight(join(gitRoot, relPath));
       if (lines === null) {
-        numstatUnavailable = true;
+        uncountedFiles.add(relPath);
       } else if (lines > 0) {
         diffNumstat.set(relPath, { added: lines, deleted: 0 });
       }
@@ -4127,7 +4130,7 @@ export function readGitLedger(cwd) {
       }
     }
 
-    return { gitAvailable: true, gitRoot, gitDirtyFiles, dirtyFilesAvailable: true, diffNumstat, numstatUnavailable, gitBranch, gitHead };
+    return { gitAvailable: true, gitRoot, gitDirtyFiles, dirtyFilesAvailable: true, diffNumstat, numstatUnavailable, uncountedFiles, gitBranch, gitHead };
   } catch (error) {
     // A timeout says nothing about whether cwd is a repo, so the change stays unmeasured instead of absent.
     return error?.code === "ETIMEDOUT" ? { ...empty, numstatUnavailable: true } : empty;

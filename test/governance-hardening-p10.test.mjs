@@ -3160,8 +3160,7 @@ describe("H12 OMH gpt-6.2-astra round-8 regressions (P1 F1-F8, P2 F9-F11)", () =
     const untrackedRepo = makeRepo();
     symlinkSync(join(untrackedRepo, "missing-target.mjs"), join(untrackedRepo, "broken.mjs"));
     const glBroken = readGitLedger(untrackedRepo);
-    assert.equal(glBroken.numstatUnavailable, true);
-    const riskBroken = classifyRisk({ turnCodeWrittenFiles: [], gitLedger: glBroken });
+    const riskBroken = classifyRisk({ turnCodeWrittenFiles: ["broken.mjs"], gitLedger: glBroken });
     assert.equal(riskBroken.tier, "TIER_1");
     assert.ok(riskBroken.reasons.includes("numstat_unavailable"));
   });
@@ -3538,7 +3537,6 @@ describe("H13 OMH gpt-6.2-astra round-9 regressions (P1 F1-F10, P2 F11-F12)", ()
     const body = `${Array.from({ length: 200 }, (_, i) => `export const v${i} = ${i};`).join("\n")}\n`;
     writeFileSync(join(repo, "big.mjs"), padding + body);
     const gl = readGitLedger(repo);
-    assert.equal(gl.numstatUnavailable, true);
     const risk = classifyRisk({ turnCodeWrittenFiles: ["big.mjs"], gitLedger: gl });
     assert.equal(risk.tier, "TIER_1");
     assert.ok(risk.reasons.includes("numstat_unavailable"));
@@ -3554,7 +3552,7 @@ describe("H13 OMH gpt-6.2-astra round-9 regressions (P1 F1-F10, P2 F11-F12)", ()
     const gl = readGitLedger(repo);
     const elapsed = performance.now() - t0;
     assert.ok(elapsed < 1000, `readGitLedger took too long on FIFO/symlink: ${elapsed}ms`);
-    assert.equal(gl.numstatUnavailable, true);
+    assert.ok(classifyRisk({ turnCodeWrittenFiles: ["link.mjs"], gitLedger: gl }).reasons.includes("numstat_unavailable"));
   });
 
   it("R9-F11: refuses null passCount gate snapshot and rejects stale on-disk 1st-PASS gate snapshot on 2nd PASS", () => {

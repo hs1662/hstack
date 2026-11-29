@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { describe, it } from "node:test";
@@ -738,6 +738,45 @@ describe("fact-ledger Phase 2 extensions, git numstat, and 5MB performance", () 
     assert.equal(ledger.diffNumstat.get("src/newfile.mjs")?.added, 2);
     assert.equal(ledger.diffNumstat.has("NOTES.md"), false);
     assert.ok(ledger.gitHead.length >= 7);
+  });
+
+  it("escalates on an uncountable untracked file only when the turn wrote it", () => {
+    const repo = createTempDir("hstack-git-uncounted-");
+    runGit(repo, ["init", "-q"]);
+    runGit(repo, ["config", "user.email", "test@example.com"]);
+    runGit(repo, ["config", "user.name", "Test"]);
+    mkdirSync(join(repo, "src"), { recursive: true });
+    writeFileSync(join(repo, "src", "app.mjs"), "export const a = 1;\n", "utf8");
+    runGit(repo, ["add", "."]);
+    runGit(repo, ["commit", "-qm", "init"]);
+    writeFileSync(join(repo, "src", "app.mjs"), "export const a = 2;\n", "utf8");
+    writeFileSync(join(repo, "dump.json"), "x".repeat(600 * 1024), "utf8");
+    writeFileSync(join(repo, "src", "big.mjs"), "x".repeat(600 * 1024), "utf8");
+    if (process.platform !== "win32") symlinkSync("/etc/hostname", join(repo, "link.cfg"));
+    const gitLedger = readGitLedger(repo);
+    const gate = (written, readOnly = written.length === 0) =>
+      decideGate(
+        makeInput({
+          modified_files: written,
+          inspected_files: ["src/app.mjs"],
+          verification_runs: readOnly ? [] : [{ command: "node --test test/token.test.mjs", outcome: "pass" }],
+        }),
+        {
+          ledger: makeLedger({
+            sessionReadFiles: new Set(["src/app.mjs"]),
+            turnWrittenFiles: new Set(written),
+            turnCodeWrittenFiles: new Set(written),
+            ...(readOnly ? { turnExecutions: [], lastWriteStepIndex: -1, lastCodeWriteStepIndex: -1 } : {}),
+          }),
+          gitLedger,
+          cwd: repo,
+          testInfra: { hasTestSuite: true, indicators: ["test/"] },
+        },
+      );
+
+    assert.equal(gate(["src/app.mjs"]).verdict, "PASS");
+    assert.equal(gate([]).verdict, "PASS");
+    assert.equal(gate(["src/app.mjs", "src/big.mjs"]).verdict, "ESCALATE_AUDIT_REQUIRED");
   });
 
   it("escalates a large change when git times out finding the repo root instead of treating it as no repo", () => {

@@ -220,13 +220,15 @@ function sumChangedLines(codeFiles, diffNumstat) {
 }
 
 export function classifyRisk({ turnCodeWrittenFiles, gitLedger, config = null, numstatUnavailable = false } = {}) {
-  const isNumstatUnavailable = Boolean(numstatUnavailable || gitLedger?.numstatUnavailable);
   const codeFiles =
     turnCodeWrittenFiles instanceof Set
       ? Array.from(turnCodeWrittenFiles)
       : Array.isArray(turnCodeWrittenFiles)
         ? Array.from(new Set(turnCodeWrittenFiles.filter((p) => typeof p === "string" && p.length > 0)))
         : [];
+  const isNumstatUnavailable = Boolean(
+    numstatUnavailable || gitLedger?.numstatUnavailable || codeFiles.some((p) => gitLedger?.uncountedFiles?.has(p)),
+  );
 
   if (codeFiles.length === 0) {
     if (isNumstatUnavailable) {
