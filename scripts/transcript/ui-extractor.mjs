@@ -76,7 +76,13 @@ export function extractUiTextsFromToolCall(toolCall) {
       if (q) {
         pushIfString(q.question);
         for (const opt of asArray(q.options) ?? []) {
-          pushIfString(opt);
+          // Claude Code sends {label, description} option objects; a string option stays a leaf even if it parses as JSON.
+          if (opt && typeof opt === "object") {
+            pushIfString(opt.label);
+            pushIfString(opt.description);
+          } else {
+            pushIfString(opt);
+          }
         }
       }
     }

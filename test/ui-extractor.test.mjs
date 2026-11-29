@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 
 import { analyzeUiTexts } from "../scripts/analyzer.mjs";
+import { normalizeHookEvent } from "../scripts/host/host-adapter.mjs";
 import {
   decideHookAction,
   decidePreToolUseAction,
@@ -165,5 +166,39 @@ describe("regression #3: JSON-stringified tool args in compact transcript.jsonl"
       '["Check status"]',
       '{"mode":"fast"}',
     ]);
+  });
+});
+
+describe("regression: Claude Code UI tool inputs in PreToolUse", () => {
+  const claudeToolCall = (toolName, toolInput) =>
+    normalizeHookEvent("claude-code", {
+      hook_event_name: "PreToolUse",
+      session_id: "s",
+      tool_name: toolName,
+      tool_input: toolInput,
+    }).toolCall;
+  const askWith = (options) =>
+    claudeToolCall("AskUserQuestion", {
+      questions: [{ question: "어떤 방식으로 진행할까요?", header: "방식", multiSelect: false, options }],
+    });
+
+  it("checks the label and description of AskUserQuestion option objects", () => {
+    const englishOptions = askWith([
+      { label: "Rewrite the parser from scratch", description: "Delete the old module and start over" },
+      { label: "Patch the existing parser", description: "Keep the current structure and fix the bug" },
+    ]);
+    assert.equal(decidePreToolUseAction(englishOptions, []).action, "deny");
+
+    const englishDescription = askWith([
+      { label: "파서 새로 작성", description: "Delete the old module and start over" },
+      { label: "기존 파서 수정", description: "현재 구조를 유지하고 버그만 고친다" },
+    ]);
+    assert.equal(decidePreToolUseAction(englishDescription, []).action, "deny");
+
+    const koreanOptions = askWith([
+      { label: "파서 새로 작성", description: "기존 모듈을 지우고 처음부터 다시 만든다" },
+      { label: "기존 파서 수정", description: "현재 구조를 유지하고 버그만 고친다" },
+    ]);
+    assert.equal(decidePreToolUseAction(koreanOptions, []).action, "allow");
   });
 });
