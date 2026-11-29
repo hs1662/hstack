@@ -891,3 +891,30 @@ describe("QA F2/F4: pasted material and short explicit English requests", () => 
     });
   });
 });
+
+describe("regression: translating English source material", () => {
+  it("does not read a request to translate English-written material as an English output request", () => {
+    for (const input of [
+      "영어로 된 README 번역해 줘",
+      "영어로 된 거 번역해 줘",
+      "영어로 된 README 를 번역해 줘",
+      "영어로 된 README 번역 좀 해 줘",
+      "영어로 된 릴리스 노트 번역 부탁해",
+    ]) {
+      assert.equal(isExplicitEnglishOutputRequest(input), false, `Expected false for: ${input}`);
+    }
+  });
+
+  it("still reads English as the output when it is the translation target", () => {
+    for (const input of [
+      "이 문서를 영어로 번역해 줘",
+      "README 를 영어로 번역해 줘",
+      "영어로 된 README 작성해 줘",
+      "영어로 된 버전으로 번역해 줘",
+      "이 내용을 영어로 된 문장으로 번역해 줘",
+      "영어로 된 문서로 번역해 줘",
+    ]) {
+      assert.equal(isExplicitEnglishOutputRequest(input), true, `Expected true for: ${input}`);
+    }
+  });
+});

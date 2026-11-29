@@ -82,7 +82,7 @@ const KO_SOURCE_MODIFIER_RE =
   /(?:^|\s)(?:된|작성된|작성한|번역된|번역한|쓰인|쓰여진|쓰여\s*있는|쓴|적힌|적혀\s*있는|적은|말한|답한|나온|나오는|나와\s*있는|표시된|출력된|출력한|받은|온|뜨는|뜬|찍힌|찍히는|옮겨진|옮긴|옮겼던|옮겨\s*(?:놓은|둔|준|놨던|뒀던|놓았던|두었던|주었던|줬던)|(?:되어|돼)\s*있는)(?:(?:거|것)(?:들)?(?:[을를이가은는도만]|(?:으로|로)(?:만|도|은|는)?)?|걸(?:[로도만])?|건(?:[지도만])?|게(?:[도만])?)?(?:\s|$)/;
 const KO_SOURCE_OBJECT_RE =
   /(?:에러|오류|로그|메시지|문서|파일|글|코드|내용|텍스트|문단|원문|자료|기사|논문|출력|결과|주석|페이지|경고|화면|설명서)/;
-const KO_CONSUME_ACTIONS = new Set(["설명", "요약", "정리"]);
+const KO_CONSUME_ACTIONS = new Set(["설명", "요약", "정리", "번역"]);
 
 const KO_LANG_RO_REQUEST_RE = new RegExp(
   `${KO_COMPLAINT_PREFIX_GUARD}(${FOREIGN_LANG_KO})${KO_RO_PARTICLE}\\s*((?:(?<=\\s)(?!${FOREIGN_LANG_KO}${KO_RO_PARTICLE}\\s)(?!왜\\s*|자꾸만?\\s*)[가-힣A-Za-z0-9,·/_-]{1,32}\\s+){0,4})(?:(${KO_REQUEST_NOUN_ACTION})(?:\\s*[을를만도은는])?(?:\\s*좀)?\\s*${KO_REQUEST_NOUN_ENDING}|${KO_REQUEST_VERB_CONJ})`,
@@ -242,12 +242,12 @@ function isSourceDescription(intermediate, action) {
   }
   const trimmed = intermediate.trimEnd();
   const withoutJom = (trimmed.endsWith("좀") ? trimmed.slice(0, -1) : trimmed).trim();
-  const resolvedAction =
-    action ||
-    (withoutJom
-      .split(/\s+/)
-      .pop() ?? ""
-    ).replace(/[을를]$/, "");
+  const lastWord = withoutJom.split(/\s+/).pop() ?? "";
+  const resolvedAction = action || lastWord.replace(/[을를]$/, "");
+  // "영어로 된 문장으로 번역": a (으)로 noun before 번역 is the target, so 영어로 describes the output.
+  if (resolvedAction === "번역" && lastWord.endsWith("로")) {
+    return false;
+  }
   return KO_SOURCE_OBJECT_RE.test(intermediate) || KO_CONSUME_ACTIONS.has(resolvedAction);
 }
 
