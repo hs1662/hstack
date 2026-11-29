@@ -962,4 +962,27 @@ describe("regression: Korean requested for one part of an English reply", () => 
       assert.equal(isExplicitEnglishOutputRequest(input), false, `Expected false for: ${input}`);
     }
   });
+
+  it("lets Korean asked for the reply together with a part cancel the English request", () => {
+    for (const input of [
+      "README는 영어로 작성해 줘. 답변과 커밋 메시지는 한국어로 써 줘",
+      "영어로 답해 줘. 아니, 답변과 주석 모두 한국어로 써 줘",
+      "영어로 답해 줘. 아니, 답변이랑 주석은 한국어로 써 줘",
+      "영어로 답해 줘. 아니, 응답 및 커밋 메시지는 한국어로 작성해 줘",
+      "영어로 답해 줘. 아니, 설명, 주석 모두 한국어로 써 줘",
+      "Answer in English. Actually, write the reply and the comments in Korean.",
+      "Answer in English. Actually, write your answer and commit messages in Korean.",
+    ]) {
+      assert.equal(isExplicitEnglishOutputRequest(input), false, `Expected false for: ${input}`);
+    }
+
+    const steps = [
+      makeStep(0, "USER_INPUT", { content: "<USER_REQUEST>\nREADME는 영어로 작성해 줘. 답변과 커밋 메시지는 한국어로 써 줘\n</USER_REQUEST>" }),
+      makeStep(1, "PLANNER_RESPONSE", {
+        thinking: "먼저 요청대로 안내 문서는 영어로 쓰고 답변과 커밋 메시지는 한국어로 작성하자.",
+        content: "I updated the README and committed the change. Everything builds and all of the tests pass now.",
+      }),
+    ];
+    assert.equal(decideStopAction(steps, { terminationReason: "NO_TOOL_CALL" }).action, "continue");
+  });
 });
