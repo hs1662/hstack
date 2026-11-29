@@ -1,9 +1,9 @@
 import {
   ENGLISH_RUN_WORD_THRESHOLD,
+  KOREAN_LINE_MIN_HANGUL,
   MIN_HANGUL_RATIO,
   MIN_LATIN_CHARS_FOR_DRIFT,
   MIN_NATURAL_CHARS,
-  PROSE_FALLBACK_MIN_HANGUL,
   SEGMENT_MAX_HANGUL_RATIO,
   SEGMENT_MIN_NATURAL_CHARS,
   SHORT_ENGLISH_PROSE_WORD_THRESHOLD,
@@ -184,11 +184,12 @@ export function analyzeField(field, rawText, options = {}) {
   if (metrics.hangulRatio < minHangulRatio) {
     const proseLines = proseLinesOf(lines);
     const proseMetrics = proseLines.length > 0 ? sumProseMetrics(proseLines) : null;
+    // Name-stripped prose under the Latin floor needs only the Hangul floor that let its names be stripped.
     const proseIsKorean =
       proseMetrics !== null &&
       proseMetrics.hangulRatio >= minHangulRatio &&
       (proseMetrics.hangulCount >= minNaturalChars ||
-        (proseMetrics.hangulCount >= PROSE_FALLBACK_MIN_HANGUL && proseMetrics.latinCount < minLatinCharsForDrift));
+        (proseMetrics.hangulCount >= KOREAN_LINE_MIN_HANGUL && proseMetrics.latinCount < minLatinCharsForDrift));
     if (!proseIsKorean) {
       return { ...base, status: "drifted", driftReason: "low_hangul_ratio" };
     }

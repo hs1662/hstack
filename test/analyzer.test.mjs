@@ -938,3 +938,32 @@ describe("regressions: summarizer boilerplate, spaced Korean UI prefixes, and pr
     assert.equal(analyzeField("content", englishBodyWithLink).status, "drifted");
   });
 });
+
+describe("regression: short Korean answers built around English product names", () => {
+  it("passes a one-line Korean answer whose Latin letters are all product names", () => {
+    for (const answer of [
+      "Claude Opus 5.5 와 Claude Sonnet 4.6 을 비교했다.",
+      "GitHub Actions 와 Cloudflare Workers 배포 모두 성공했습니다.",
+      "Pull Request 를 열었고 Code Review 를 요청했습니다.",
+      "Visual Studio Code 에서 Remote SSH 로 접속하면 됩니다.",
+      "Docker Compose 로 PostgreSQL 과 Redis 를 띄웠습니다.",
+      "네, Next.js App Router 에서는 Server Actions 를 쓰면 됩니다.",
+    ]) {
+      assert.equal(analyzeField("content", answer).status, "korean", `expected korean for: ${answer}`);
+    }
+  });
+
+  it("still flags a short Korean answer that carries an English sentence", () => {
+    for (const answer of [
+      "수정 완료. Let me know if you need anything else.",
+      "테스트 통과. All tests passed and the build is green.",
+      "확인했다. I will now run the tests and fix the rest.",
+      "Fixed the bug 완료했습니다 and pushed the branch to origin.",
+      "PostgreSQL 로 띄웠습니다. Everything works fine now.",
+      "Docker Compose 로 띄웠습니다. Done, pushed it too.",
+      "Vercel 배포 완료했습니다. Deployed fine.",
+    ]) {
+      assert.equal(analyzeField("content", answer).status, "drifted", `expected drifted for: ${answer}`);
+    }
+  });
+});

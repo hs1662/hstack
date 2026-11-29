@@ -19,7 +19,6 @@ export const SHORT_ENGLISH_PROSE_MAX_HANGUL_RATIO = 0.15;
 export const KOREAN_LINE_MIN_HANGUL = 6;
 export const KOREAN_LINE_MIN_TOKENS = 2;
 export const MAX_EMBEDDED_TERM_WORDS = 3;
-export const PROSE_FALLBACK_MIN_HANGUL = 12;
 export const UI_MIN_LATIN_CHARS_FOR_DRIFT = 8;
 // UI labels: a Korean-free label of at most this many words made only of
 // Title Case names, acronyms, numbers and versions is treated as a proper name.
