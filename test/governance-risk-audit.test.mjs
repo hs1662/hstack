@@ -740,6 +740,54 @@ describe("fact-ledger Phase 2 extensions, git numstat, and 5MB performance", () 
     assert.ok(ledger.gitHead.length >= 7);
   });
 
+  it("escalates a large change when git times out finding the repo root instead of treating it as no repo", () => {
+    if (process.platform === "win32") return;
+    const repo = createTempDir("hstack-git-root-stall-");
+    runGit(repo, ["init", "-q"]);
+    runGit(repo, ["config", "user.email", "test@example.com"]);
+    runGit(repo, ["config", "user.name", "Test"]);
+    mkdirSync(join(repo, "src"), { recursive: true });
+    writeFileSync(join(repo, "src", "app.mjs"), "export const a = 1;\n", "utf8");
+    runGit(repo, ["add", "."]);
+    runGit(repo, ["commit", "-qm", "init"]);
+    writeFileSync(join(repo, "src", "app.mjs"), Array.from({ length: 400 }, (_, i) => `export const v${i} = ${i};`).join("\n") + "\n", "utf8");
+
+    const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    const fakeBin = createTempDir("hstack-git-root-stall-bin-");
+    writeFileSync(
+      join(fakeBin, "git"),
+      `#!/bin/sh\nfor a in "$@"; do [ "$a" = "--show-toplevel" ] && exec sleep 5; done\nexec "${realGit}" "$@"\n`,
+      { mode: 0o755 },
+    );
+    const prevPath = process.env.PATH;
+    process.env.PATH = `${fakeBin}:${prevPath}`;
+    let gitLedger;
+    try {
+      gitLedger = readGitLedger(repo);
+    } finally {
+      process.env.PATH = prevPath;
+    }
+    const res = decideGate(
+      makeInput({
+        modified_files: ["src/app.mjs"],
+        inspected_files: ["src/app.mjs"],
+        verification_runs: [{ command: "node --test test/token.test.mjs", outcome: "pass" }],
+      }),
+      {
+        ledger: makeLedger({
+          sessionReadFiles: new Set(["src/app.mjs"]),
+          turnWrittenFiles: new Set(["src/app.mjs"]),
+          turnCodeWrittenFiles: new Set(["src/app.mjs"]),
+        }),
+        gitLedger,
+        cwd: repo,
+        testInfra: { hasTestSuite: true, indicators: ["test/"] },
+      },
+    );
+    assert.equal(res.verdict, "ESCALATE_AUDIT_REQUIRED");
+    assert.equal(res.passed, false);
+  });
+
   it("keeps 5MB readFactLedger median scan latency <= 100ms", () => {
     const dir = createTempDir("hstack-perf-5mb-");
     const filePath = join(dir, "transcript_full.jsonl");

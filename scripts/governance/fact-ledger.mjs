@@ -4128,8 +4128,9 @@ export function readGitLedger(cwd) {
     }
 
     return { gitAvailable: true, gitRoot, gitDirtyFiles, dirtyFilesAvailable: true, diffNumstat, numstatUnavailable, gitBranch, gitHead };
-  } catch {
-    return empty;
+  } catch (error) {
+    // A timeout says nothing about whether cwd is a repo, so the change stays unmeasured instead of absent.
+    return error?.code === "ETIMEDOUT" ? { ...empty, numstatUnavailable: true } : empty;
   }
 }
 
