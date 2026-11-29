@@ -2698,53 +2698,6 @@ export function detectSessionRoleFromHeaderSteps(steps) {
   return role;
 }
 
-export function readLatestTranscriptTokens(transcriptPath) {
-  const empty = { inputTokens: null, cacheReadTokens: null, outputTokens: null };
-  if (typeof transcriptPath !== "string" || transcriptPath.trim().length === 0) {
-    return empty;
-  }
-  const TAIL_BYTES = 64 * 1024;
-  for (const candidatePath of resolveTranscriptCandidates(transcriptPath.trim())) {
-    let fd = null;
-    try {
-      fd = openSync(candidatePath, "r");
-      const size = fstatSync(fd).size;
-      if (size <= 0) {
-        continue;
-      }
-      const readLen = Math.min(size, TAIL_BYTES);
-      const buf = Buffer.allocUnsafe(readLen);
-      const bytesRead = readSync(fd, buf, 0, readLen, size - readLen);
-      const text = buf.subarray(0, bytesRead).toString("utf8");
-      const lines = text.split("\n");
-      for (let i = lines.length - 1; i >= 0; i -= 1) {
-        const line = lines[i].trim();
-        if (!line.includes("PLANNER_RESPONSE")) {
-          continue;
-        }
-        const parsed = parseRawRecord(line);
-        if (parsed && parsed.type === "PLANNER_RESPONSE") {
-          const tokens = extractLatestTokens(parsed);
-          if (tokens) {
-            return tokens;
-          }
-        }
-      }
-      return empty;
-    } catch {
-      continue;
-    } finally {
-      if (fd !== null) {
-        try {
-          closeSync(fd);
-        } catch {
-        }
-      }
-    }
-  }
-  return empty;
-}
-
 function parseGateVerdictFromText(fullContent) {
   if (typeof fullContent !== "string" || fullContent.length === 0) {
     return "UNKNOWN";
