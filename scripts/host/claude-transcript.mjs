@@ -1,6 +1,9 @@
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { basename, dirname } from "node:path";
-import { AUDITOR_SESSION_MARKER, CHALLENGER_SESSION_MARKER, GATE_TOOL_NAME, WORKER_SESSION_MARKER } from "../governance/constants.mjs";
+import {
+  AUDIT_PASS_TAG, AUDIT_REJECT_TAG, AUDITOR_SESSION_MARKER, CHALLENGER_SESSION_MARKER, GATE_TOOL_NAME,
+  PREFLIGHT_CONDITIONAL_TAG, PREFLIGHT_PROCEED_TAG, PREFLIGHT_RETHINK_TAG, WORKER_SESSION_MARKER,
+} from "../governance/constants.mjs";
 import { normalizeClaudeTool } from "./tools.mjs";
 
 const FILE_BYTES = 64 * 1024 * 1024;
@@ -161,9 +164,45 @@ function toolCall(block) {
   return { id: block.id, name, args, detached: block.input.run_in_background === true };
 }
 
+const AGENT_ID_RE = /^[0-9a-f-]{8,64}$/;
+
+// A background Agent call answers with a launch receipt; give the ledger the async-launch shape it already tracks.
+function asyncAgentId(row, call) {
+  const hostResult = row.message.content.length === 1 ? row.toolUseResult : null;
+  return call.name === "invoke_subagent" && hostResult?.status === "async_launched" &&
+    typeof hostResult.agentId === "string" && AGENT_ID_RE.test(hostResult.agentId) ? hostResult.agentId : "";
+}
+
+const VERDICT_TAGS = new Set([AUDIT_PASS_TAG, AUDIT_REJECT_TAG, PREFLIGHT_PROCEED_TAG, PREFLIGHT_CONDITIONAL_TAG, PREFLIGHT_RETHINK_TAG]);
+
+// Header fields sit before <result>, so tags the report itself quotes cannot override them.
+function headerTag(header, name) {
+  const open = header.indexOf(`<${name}>`);
+  const close = header.indexOf(`</${name}>`, open);
+  return open >= 0 && close > open ? header.slice(open + name.length + 2, close).trim() : "";
+}
+
+// Only the verdict line travels, so a report that quotes a hook marker cannot steer the ledger.
+// Anything short of a completed run ending in a verdict closes the subagent as an error, never as pending.
+function taskNotificationEvent(content, launches, stepIndex) {
+  const resultAt = content.indexOf("<result>");
+  const header = resultAt >= 0 ? content.slice(0, resultAt) : content;
+  const taskId = headerTag(header, "task-id");
+  if (!taskId || launches.get(headerTag(header, "tool-use-id")) !== taskId) return null;
+  const resultEnd = content.lastIndexOf("</result>");
+  const report = resultAt >= 0 && resultEnd > resultAt ? content.slice(resultAt + 8, resultEnd) : "";
+  const lastLine = report.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).at(-1) ?? "";
+  const verdict = headerTag(header, "status") === "completed" && VERDICT_TAGS.has(lastLine);
+  return { type: "SYSTEM_MESSAGE", stepIndex, content: `sender=${taskId}\n${verdict ? lastLine : ""}`, ...(verdict ? {} : { status: "ERROR" }) };
+}
+
 function toolResult(block, row, call) {
   const hostResult = row.message.content.length === 1 ? row.toolUseResult : null;
   if (block.is_error !== undefined && typeof block.is_error !== "boolean") return null;
+  const agentId = asyncAgentId(row, call);
+  if (agentId && block.is_error !== true) {
+    return { type: "GENERIC", toolUseId: call.id, status: "DONE", content: JSON.stringify({ conversationId: agentId, status: "async_launched" }) };
+  }
   const denied = Boolean(row.toolDenialKind);
   const failed = denied || block.is_error === true || hostResult?.interrupted === true ||
     (Number.isInteger(hostResult?.exitCode) && hostResult.exitCode !== 0);
@@ -192,6 +231,7 @@ function decode(lines, headerOnly, sidechain = null) {
   let sessionId = "";
   const events = [];
   const calls = new Map();
+  const launches = new Map();
   for (const line of lines) {
     if (line === null || recordIndex >= MAX_RECORDS || events.length >= MAX_EVENTS) {
       return claude ? { available: false, events: [] } : null;
@@ -252,12 +292,20 @@ function decode(lines, headerOnly, sidechain = null) {
         }
         const result = toolResult(block, row, match.call);
         if (result) {
+          const agentId = asyncAgentId(row, match.call);
+          if (agentId) launches.set(match.call.id, agentId);
           match.result = { ...result, stepIndex };
           events.push(match.result);
         } else {
           calls.set(block.tool_use_id, null);
         }
       }
+      continue;
+    }
+    // Only the host sets origin; a prompt the user typed in the same shape has none.
+    if (row.origin?.kind === "task-notification" && typeof content === "string") {
+      const event = hasHeader && !headerOnly ? taskNotificationEvent(content, launches, stepIndex) : null;
+      if (event) events.push(event);
       continue;
     }
     if (row.isMeta || row.isCompactSummary || row.isVisibleInTranscriptOnly || row.toolUseResult !== undefined ||

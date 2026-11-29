@@ -2617,13 +2617,13 @@ function isAsyncSubagentLaunchAck(text) {
   );
 }
 
-function applyAsyncSubagentMessage(trackedMap, senderId, msgContent, stepIndex, { parseVerdict, finalVerdicts, holdCompletionUntilFinal }) {
+function applyAsyncSubagentMessage(trackedMap, senderId, msgContent, stepIndex, { parseVerdict, finalVerdicts, holdCompletionUntilFinal, outcome }) {
   const tracked = trackedMap.get(senderId);
   if (!tracked) {
     return;
   }
   tracked.tail = extractTail(msgContent, AUDIT_TAIL_MAX_CHARS);
-  const parsedVerdict = parseVerdict(msgContent);
+  const parsedVerdict = parseVerdict(msgContent, outcome);
   tracked.verdict = parsedVerdict;
   const isFinal = finalVerdicts.has(parsedVerdict);
   if (isFinal) {
@@ -3043,16 +3043,19 @@ function scanTranscriptToLedger(filePath, cwd, gitRoot, onUserInput = null, turn
         ) {
           const senderMatch = msgContent.match(SUBAGENT_SENDER_MSG_RE);
           const senderId = senderMatch ? senderMatch[1] : "";
+          const outcome = { status: parsed.status, error: parsed.error };
           if (senderId) {
             applyAsyncSubagentMessage(asyncAuditsByConversationId, senderId, msgContent, stepIndex, {
               parseVerdict: parseAuditVerdictFromText,
               finalVerdicts: FINAL_AUDIT_VERDICTS,
               holdCompletionUntilFinal: false,
+              outcome,
             });
             applyAsyncSubagentMessage(asyncChallengesByConversationId, senderId, msgContent, stepIndex, {
               parseVerdict: parsePreflightVerdictFromText,
               finalVerdicts: FINAL_PREFLIGHT_VERDICTS,
               holdCompletionUntilFinal: true,
+              outcome,
             });
             if (asyncWorkersByConversationId.has(senderId)) {
               ledger.turnWorkerCompleted = true;

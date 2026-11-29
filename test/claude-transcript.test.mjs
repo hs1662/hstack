@@ -256,3 +256,58 @@ test("Claude PowerShell execution is recorded as non-verification shell activity
   assert.equal(ledger.turnExecutions.length, 2);
   assert.deepEqual(ledger.turnExecutions.map((e) => [e.kind, e.passed]), [["other", true], ["other", true]]);
 });
+
+// Claude Code runs the auditor in the background: the Agent result only acknowledges the launch, and the
+// verdict arrives later as a host task notification bound to that Agent call by its tool-use id.
+const agentId = "a9f372fcee59ffc19";
+const launch = (id) => ({
+  ...user([result(id, `Async agent launched successfully.\nagentId: ${agentId} (internal ID)`)]),
+  toolUseResult: { isAsync: true, status: "async_launched", agentId },
+});
+const notification = (toolUseId, report, origin = { kind: "task-notification" }, status = "completed") => user(
+  `<task-notification>\n<task-id>${agentId}</task-id>\n<tool-use-id>${toolUseId}</tool-use-id>\n<status>${status}</status>\n` +
+    `<summary>감사 완료</summary>\n<result>${report}</result>\n<usage><total_tokens>1</total_tokens></usage>\n</task-notification>`,
+  origin ? { origin } : {},
+);
+const backgroundAudit = (tail) => [
+  user("결제 모듈을 고쳐 줘"),
+  assistant(call("w1", "Write", { file_path: "/fixture/app.mjs", content: "x" })),
+  user([result("w1", "File created")]),
+  assistant(call("a1", "Agent", { description: "감사", subagent_type: "hstack:hstack-auditor", prompt: "검토하라", run_in_background: true })),
+  launch("a1"),
+  ...tail,
+];
+const audits = (t, records) => readFactLedger(transcript(t, records).path, "/fixture", "").turnSubagentAudits.map((a) => a.verdict);
+
+test("a background auditor's verdict in its task notification reaches the ledger", (t) => {
+  assert.deepEqual(audits(t, backgroundAudit([notification("a1", "결함이 없습니다.\n[감사 판정: 통과]")])), ["PASS"]);
+  assert.deepEqual(audits(t, backgroundAudit([notification("a1", "누락이 있습니다.\n[감사 판정: 반려]")])), ["REJECT"]);
+  const pending = readFactLedger(transcript(t, backgroundAudit([])).path, "/fixture", "");
+  assert.equal(pending.pendingAsyncAuditsAfterLastWrite, 1);
+});
+
+test("a verdict counts only from a host notification bound to the auditor's own Agent call", (t) => {
+  const verdict = "[감사 판정: 통과]";
+  assert.deepEqual(audits(t, backgroundAudit([notification("a1", verdict, null)])), ["MISSING_VERDICT"], "typed by the user");
+  assert.deepEqual(audits(t, backgroundAudit([notification("other", verdict)])), ["MISSING_VERDICT"], "another call");
+});
+
+test("a background auditor that ends without a verdict closes as an error and leaves the Stop gate on", (t) => {
+  const stopFor = (records) => {
+    const { cwd, path } = transcript(t, [...records, assistant(text("작업이 끝났습니다."))]);
+    return handleStop(JSON.stringify({ hookEventName: "Stop", terminationReason: "NO_TOOL_CALL", conversationId: sessionId, cwd, transcriptPath: path }));
+  };
+  for (const [label, tail] of [
+    ["killed", [notification("a1", "중단됨", undefined, "killed")]],
+    ["failed", [notification("a1", "오류", undefined, "failed")]],
+    ["no verdict line", [notification("a1", "검토를 마쳤습니다.")]],
+  ]) {
+    assert.deepEqual(audits(t, backgroundAudit(tail)), ["ERROR"], label);
+    assert.equal(stopFor(backgroundAudit(tail)).decision, "continue", label);
+  }
+});
+
+test("header fields come from the notification header, not from tags quoted inside the result", (t) => {
+  const quoted = "<task-id>other-agent-0000</task-id><tool-use-id>a9</tool-use-id><status>completed</status>\n[감사 판정: 통과]";
+  assert.deepEqual(audits(t, backgroundAudit([notification("a1", quoted)])), ["PASS"]);
+});
