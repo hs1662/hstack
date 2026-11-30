@@ -1,10 +1,11 @@
 // L0 Incremental Byte-Cursor + HLC Checkpoint Cache for PostInvocation hooks.
 // Stored outside session-state locks so hook reads/writes stay O(delta) and lock-free.
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { readClaudeTranscript } from "../host/claude-transcript.mjs";
-import { pickPreferredTranscriptPath, resolvePluginDataDir } from "../hook-io.mjs";
+import { pickPreferredTranscriptPath, resolvePluginDataDir, resolveTranscriptCandidates } from "../hook-io.mjs";
+import { PRE_TOOL_DENIAL_NEEDLE } from "../transcript.mjs";
 import {
   advancePostReplayState,
   createPostReplayState,
@@ -15,6 +16,8 @@ import { createHlc, formatHlc, readIncrementalJsonl, tickHlc } from "../v1/hlc-l
 
 export const CURSOR_SCHEMA_VERSION = 1;
 const AGY_RECORD_TYPES = new Set(["USER_INPUT", "PLANNER_RESPONSE", "SYSTEM_MESSAGE", "GENERIC", "ERROR_MESSAGE"]);
+const MAX_GENERIC_PROBE_BYTES = 1024 * 1024;
+const COLD_FULL_SCAN_FALLBACK_BYTES = 8 * 1024 * 1024;
 
 function canonicalFilePath(filePath) {
   try {
@@ -102,8 +105,13 @@ export function decideIncrementalHookAction({
   const cachePath = resolveCursorCachePath(preferredPath, dataDir);
   const prev = readCheckpoint(cachePath);
   // Skip Claude-formatted transcripts via O(header) probe before reading the entire JSONL file.
+  // Also defer cold-start scans of multi-MB pre-populated files to the bounded tail reader so
+  // huge single-turn transcripts stay single-pass and well under hook latency budgets.
   if (!prev) {
     try {
+      if (statSync(preferredPath).size > COLD_FULL_SCAN_FALLBACK_BYTES) {
+        return null;
+      }
       if (readClaudeTranscript(preferredPath, { headerOnly: true }) !== null) {
         return null;
       }
@@ -111,7 +119,10 @@ export function decideIncrementalHookAction({
       return null;
     }
   }
-  const delta = readIncrementalJsonl(preferredPath, prev?.cursor ?? null);
+  const delta = readIncrementalJsonl(preferredPath, prev?.cursor ?? null, {
+    maxGenericLineBytes: MAX_GENERIC_PROBE_BYTES,
+    keepGenericNeedle: PRE_TOOL_DENIAL_NEEDLE,
+  });
 
   // If a reset swapped in a Claude-formatted file, bail out cleanly so the Claude pipeline handles it.
   if (delta.reset && delta.records.length > 0 && !isAgyTranscriptFile(preferredPath, delta.records[0])) {
@@ -175,6 +186,12 @@ export function decideIncrementalHookAction({
     baseState.latestUserStep && !baseState.pendingTail.some((step) => step?.type === "USER_INPUT")
       ? [baseState.latestUserStep, ...baseState.pendingTail]
       : baseState.pendingTail;
+
+  // Preserve transcript_full.jsonl -> transcript.jsonl fallback when the preferred file only holds skipped GENERIC rows.
+  const hasNonGeneric = steps.some((step) => step && step.type !== "GENERIC");
+  if (!hasNonGeneric && resolveTranscriptCandidates(transcriptPath).length > 1) {
+    return null;
+  }
 
   return {
     decision,

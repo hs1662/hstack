@@ -33,7 +33,7 @@ import { computeOutcomeReward, extractTierContext } from "../v1/contextual-bandi
 
 // Latest first. 2025-03-26 is what the Antigravity client sends; none of these needs batch requests from us.
 const SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
-const SERVER_INFO = { name: "hstack-gate", version: "0.6.0" };
+const SERVER_INFO = { name: "hstack-gate", version: "1.0.0" };
 const PUBLIC_ARG_KEYS = new Set([
   "modified_files",
   "inspected_files",

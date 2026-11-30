@@ -6,22 +6,23 @@ Use this guide to verify the repository before a release, push tags to GitHub, a
 
 ## Bundled components
 
-Confirm that `plugin.json` and the repository layout expose these Agy components at the target version (`0.5.1`):
+Confirm that `plugin.json` and the repository layout expose these Agy components at the target version (`1.0.0`):
 
 - `rules` (`1`): `rules/AGENTS.md` (pure Korean, zero ASCII letters)
-- `hooks` (`1`): `hstack-guard` in `hooks.json` (`PreInvocation`, `PreToolUse`, `PostInvocation`, and `Stop`)
-- `mcpServers` (`1`): `gate` in `mcp_config.json` (`scripts/mcp/server.mjs`, exposing eager tools `verify_completion` and `manage_handoff`)
+- `hooks` (`1`): `hstack-guard` in `hooks.json` (`PreInvocation`, `PreToolUse`, `PostToolUse`, `PostInvocation`, and `Stop`)
+- `mcpServers` (`1`): `gate` in `mcp_config.json` (`scripts/mcp/server.mjs`, exposing eager tools `verify_completion`, `manage_handoff`, and `ham_plan`)
 - `agents` (`3`): `agents/hstack-auditor.md`, `agents/hstack-worker.md`, and `agents/hstack-challenger.md`
-- `skills` (`3`): `skills/hstack-graph/SKILL.md` (`hstack-graph`), `skills/hstack-handoff/SKILL.md` (`hstack-handoff`), and `skills/hstack-preflight/SKILL.md` (`hstack-preflight`)
+- `skills` (`4`): `skills/hstack-graph/SKILL.md` (`hstack-graph`), `skills/hstack-handoff/SKILL.md` (`hstack-handoff`), `skills/hstack-preflight/SKILL.md` (`hstack-preflight`), and `skills/ham-mode/SKILL.md` (`ham-mode`)
 - `assets`: `assets/logo.svg` (`256x256` square canvas with rounded badge padding)
 
-Dual-host and graph v2.1 components (`0.5.1`):
+Dual-host, graph v2.1, and v1.0 cybernetic kernel components (`1.0.0`):
 
-- `.claude-plugin/plugin.json` (`version: "0.5.1"`) references every Claude path explicitly, so Agy doesn't flag Claude's default `.mcp.json` or `hooks/hooks.json` locations:
-  - `"hooks": "./.claude-plugin/hooks.json"`: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, and `Stop`, all through `scripts/hooks/claude.mjs`
-  - `"mcpServers": "./.claude-plugin/mcp.json"`: `gate` sets `HSTACK_HOST=claude` and inherits the host-injected `CLAUDE_PLUGIN_DATA` directory without overriding it, exposed as `mcp__plugin_hstack_gate__verify_completion` and `mcp__plugin_hstack_gate__manage_handoff`
+- `.claude-plugin/plugin.json` (`version: "1.0.0"`) references every Claude path explicitly, so Agy doesn't flag Claude's default `.mcp.json` or `hooks/hooks.json` locations:
+  - `"hooks": "./.claude-plugin/hooks.json"`: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, and `Stop`, all through `scripts/hooks/claude.mjs`
+  - `"mcpServers": "./.claude-plugin/mcp.json"`: `gate` sets `HSTACK_HOST=claude` and inherits the host-injected `CLAUDE_PLUGIN_DATA` directory without overriding it, exposed as `mcp__plugin_hstack_gate__verify_completion`, `mcp__plugin_hstack_gate__manage_handoff`, and `mcp__plugin_hstack_gate__ham_plan`
   - `"agents"`: `./.claude-plugin/agents/hstack-auditor.md` and `hstack-challenger.md` (`tools: Read, Glob, Grep`), and `hstack-worker.md` (adds `Edit, Write, Bash`)
-  - `skills/`: registered on Claude Code as `hstack:hstack-graph`, `hstack:hstack-handoff`, and `hstack:hstack-preflight`
+  - `skills/`: registered on Claude Code as `hstack:hstack-graph`, `hstack:hstack-handoff`, `hstack:hstack-preflight`, and `hstack:ham-mode`
+- `scripts/v1/` and `docs/formal/`: HLC incremental ledger (`hlc-ledger.mjs`), CoW/Landlock sandbox (`cow-sandbox.mjs`), semantic scope & dominator guard (`semantic-scope.mjs`), V8 coverage & micro-mutation oracle (`mutation-oracle.mjs`, `counterexample-audit.mjs`), Bayesian noisy group-testing & vector Lyapunov convergence (`bayesian-integrator.mjs`), homeostasis guard (`homeostasis-guard.mjs`), persistent antigen memory (`antigen-store.mjs`), contextual bandit (`contextual-bandit.mjs`), and TLA+ formal specification (`docs/formal/HstackV1Kernel.tla`, `docs/formal/HstackV1Kernel.cfg`)
 - `scripts/graph/`: daemonless POSIX graph engine including v1 core (`cli.mjs`, `admission.mjs`, `attempts.mjs`, `state-machine.mjs`, `wal-store.mjs`, `lock.mjs`, `fs-guard.mjs`, `gc.mjs`, `mass.mjs`, `reducer.mjs`, `metrics.mjs`, `host-bridge.mjs`, `patch.mjs`, `incremental.mjs`, `fingerprint.mjs`, `schema.mjs`, `verify-gate.mjs`) v2.0 write integration (`git.mjs`, `worktree.mjs`, `seal.mjs`, `merge-tree.mjs`, `write-attempts.mjs`, `integrator.mjs`, `land.mjs`), and v2.1 batch bisection (`bisect.mjs`)
 - `scripts/host/host-adapter.mjs`, `scripts/host/mcp-session.mjs`, `scripts/host/tools.mjs`, `scripts/host/claude-transcript.mjs`, and `scripts/governance/language-canary.mjs`
 
@@ -37,7 +38,7 @@ Run every required check from the repository root before you push `main` or a re
    env -u PLUGIN_DATA -u PLUGIN_ROOT node test/tiers.mjs fault
    ```
 
-2. Run strict Antigravity plugin validation and confirm exit code `0` with `"findings": []` and `components: { agents: 3, hooks: 1, mcpServers: 1, rules: 1, sidecars: 0, skills: 3 }`.
+2. Run strict Antigravity plugin validation and confirm exit code `0` with `"findings": []` and `components: { agents: 3, hooks: 1, mcpServers: 1, rules: 1, sidecars: 0, skills: 4 }`.
 
    ```sh
    agy plugin validate --strict --json .
@@ -64,7 +65,7 @@ Run every required check from the repository root before you push `main` or a re
    ```
 
 4. Confirm that `assets/logo.svg` uses `viewBox="0 0 256 256"` and outer padding (`x="26" y="26" width="204" height="204"`).
-5. Confirm that `"version"` in `plugin.json` and `.claude-plugin/plugin.json`, `SERVER_INFO.version` in `scripts/mcp/server.mjs`, `README.md`, and `README.ko.md` match the target semantic version (`0.5.1`).
+5. Confirm that `"version"` in `plugin.json` and `.claude-plugin/plugin.json`, `SERVER_INFO.version` in `scripts/mcp/server.mjs`, `README.md`, and `README.ko.md` match the target semantic version (`1.0.0`).
 6. Confirm that no untracked or temporary files are staged, and that all modules under `rules/`, `agents/`, `skills/`, `scripts/`, and `.claude-plugin/` are tracked, along with every file `.claude-plugin/plugin.json` references.
 
    ```sh
@@ -95,7 +96,7 @@ Verify that `plugin.json` contains every required Antigravity Marketplace field 
 | `name` | `"hstack"` | Lowercase plugin slug. |
 | `displayName` | `"hstack"` | Human-readable title shown in the Marketplace listing. |
 | `description` | One-sentence summary | Clear statement of what the plugin does. |
-| `version` | `"0.5.1"` | Semantic version matching the GitHub release tag. |
+| `version` | `"1.0.0"` | Semantic version matching the GitHub release tag. |
 | `logo` | `"assets/logo.svg"` | Relative path to a 1:1 square icon with padding. |
 | `license` | `"MIT"` | License identifier matching `LICENSE`. |
 | `homepage` | `"https://github.com/hs1662/hstack"` | Public repository URL. |
@@ -108,13 +109,13 @@ Verify that `plugin.json` contains every required Antigravity Marketplace field 
 1. Create an annotated tag that matches `"version"` in `plugin.json`.
 
    ```sh
-   git tag -a v0.5.1 -m "Release v0.5.1"
+   git tag -a v1.0.0 -m "Release v1.0.0"
    ```
 
 2. Push `main` and the release tag with a standard fast-forward push.
 
    ```sh
-   git push origin main v0.5.1
+   git push origin main v1.0.0
    ```
 
 3. Validate the published GitHub repository directly with Antigravity CLI and confirm exit code `0` with `"findings": []`.
@@ -126,12 +127,12 @@ Verify that `plugin.json` contains every required Antigravity Marketplace field 
 4. Optional: create a GitHub Release for the tag.
 
    ```sh
-   gh release create v0.5.1 --title "hstack v0.5.1" --generate-notes
+   gh release create v1.0.0 --title "hstack v1.0.0" --generate-notes
    ```
 
 ## Submit to the Antigravity Marketplace
 
 1. Open the [Antigravity Marketplace intake form](https://forms.gle/2EX5RFYPoJe1UgxR9).
-2. Enter `https://github.com/hs1662/hstack` as the repository URL and match the submitted version to `"version"` in `plugin.json` (`0.5.1`).
+2. Enter `https://github.com/hs1662/hstack` as the repository URL and match the submitted version to `"version"` in `plugin.json` (`1.0.0`).
 3. Confirm that `plugin.json`, `hooks.json`, `mcp_config.json`, `.claude-plugin/` (with every file its manifest references), `rules/AGENTS.md`, `agents/`, `skills/`, `scripts/`, `assets/logo.svg`, `README.md`, and `README.ko.md` are committed on `main` and pass `agy plugin validate --strict --json https://github.com/hs1662/hstack`.
 4. Rerun `env -u PLUGIN_DATA -u PLUGIN_ROOT node test/tiers.mjs fast`, `full`, `fault`, `agy plugin validate --strict --json .`, and `claude plugin validate --strict --json .` before you push any follow-up commits.

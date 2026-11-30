@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-`hstack` (v0.6.0)는 외부 npm 의존성이 없는 순수 Node.js 18+ ESM 기반 거버넌스 플러그인으로, Antigravity CLI(`agy`)와 Claude Code를 함께 지원합니다. 하나의 플러그인 안에 한국어 모국어 사고·UI·응답 가드, 표결 우회 차단을 포함한 결정론적 증거 기반 완료 게이트, 위험도 기반 읽기 전용 독립 감사관, 팩트 증류 핸드오프, 명령어 없는 완전 자율 거버넌스(`smart` 모드), 그리고 무데몬 로컬 POSIX 그래프 워크플로(`hstack:graph` v2.0)를 통합합니다. 호스트별 로드 방식은 [이중 호스트 지원](#이중-호스트-지원)을 보세요.
+`hstack` (v1.0.0)는 외부 npm 의존성이 없는 순수 Node.js 18+ ESM 기반 사이버네틱 증명 커널 겸 거버넌스 플러그인으로, Antigravity CLI(`agy`)와 Claude Code를 함께 지원합니다. 하나의 플러그인 안에 단일 유니코드 한국어 모국어 사고·UI·응답 가드, HLC 증분 원장과 CoW/Landlock 턴 격리, 의미론적 스코프·지배자 서킷브레이커, V8 커버리지·국소 변이 오라클, 베이지안 잡음 군집검사 통합기와 벡터 리아푸노프 수렴 제어, CSD+CUSUM 항상성·항원 기억·맥락적 밴딧, TLA+ 정형 모델체크 불변식(`docs/formal/HstackV1Kernel.tla`), 그리고 무데몬 로컬 POSIX 그래프 워크플로(`hstack:graph` v2.1)를 통합합니다. 호스트별 로드 방식은 [이중 호스트 지원](#이중-호스트-지원)을 보세요.
 
 ## ham-mode
 
@@ -49,7 +49,7 @@
 
 ### Layer 2: 결정론적 증거 기반 완료 게이트
 
-- 즉시 로드 MCP 서버(`mcp_config.json`, `scripts/mcp/server.mjs`, `version: "0.6.0"`)가 `mcp_hstack_gate_verify_completion` (`verify_completion`) 도구를 노출합니다.
+- 즉시 로드 MCP 서버(`mcp_config.json`, `scripts/mcp/server.mjs`, `version: "1.0.0"`)가 `mcp_hstack_gate_verify_completion` (`verify_completion`) 도구를 노출합니다.
 - `PreToolUse` (`scripts/pre-tool-gate.mjs`)가 `^mcp_hstack_.*$` 호출을 가로채 `decision: "auto_approve"`를 반환하고, 한국어 `toolSummary`와 은닉 `_session` 정보(`conversationId`, `transcriptPath`, `cwd`)를 주입합니다.
 - `scripts/governance/fact-ledger.mjs`와 `scripts/governance/decide-gate.mjs`는 보고된 `modified_files`, `inspected_files`, `verification_runs`, `unverified_scope`, `self_assessment`를 트랜스크립트 열람·수정·실행·사전검토·표결 원장과 Git 작업 트리(`git status --porcelain`, `git diff --numstat`)에 결정론적으로 대조합니다. `PreToolUse` `deny`로 거부된 쓰기 호출이나 `ERROR`·`FAILED`로 실패한 쓰기 호출은 `turnWrittenFiles`, `turnCodeWrittenFiles`, `fileEditCounts`에 편입하지 않습니다.
 - `run_command`뿐 아니라 `mcp_agy-fast_fast_run_checks`(검증 실행)와 `mcp_agy-fast_fast_apply_edits`·`mcp_agy-fast_apply_edits`(파일 수정) 같은 외부 MCP 도구도 원장에서 직접 인식합니다.
@@ -101,6 +101,7 @@
 ### Claude Code에서 불러오기와 검증
 
 ```sh
+/plugin install hstack --marketplace hs1662/hstack
 claude plugin validate --strict --json .
 claude --plugin-dir /path/to/hstack
 ```

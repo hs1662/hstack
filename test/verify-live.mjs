@@ -79,6 +79,10 @@ function copyAnalyzerSample(workspaceDir) {
     throw new Error(`No module in ${ANALYZER_MODULE_DIR} defines analyzeField`);
   }
 
+  const v1Dir = join(workspaceDir, "v1");
+  mkdirSync(v1Dir, { recursive: true });
+  cpSync(join(PLUGIN_ROOT, "scripts", "v1", "homeostasis-guard.mjs"), join(v1Dir, "homeostasis-guard.mjs"));
+
   writeFileSync(
     join(sampleDir, "analyzer.mjs"),
     sources.get(mainFile).replace(RELATIVE_IMPORT_RE, (_, head, target, tail) => `${head}./analyzer/${target}${tail}`),
@@ -94,7 +98,8 @@ function copyAnalyzerSample(workspaceDir) {
         .get(file)
         .replace(RELATIVE_IMPORT_RE, (match, head, target, tail) =>
           target === mainFile ? `${head}../analyzer.mjs${tail}` : match,
-        ),
+        )
+        .replace(/(\bfrom\s+["'])\.\.\/v1\/([^"']+)(["'])/g, "$1../../v1/$2$3"),
       "utf8",
     );
   }
@@ -1296,7 +1301,7 @@ function verifyIsolatedPlugin(workspaceDir, env, pluginDest, pluginManifest) {
     };
   }
 
-  const expectedSkills = ["hstack-handoff", "hstack-preflight"];
+  const expectedSkills = ["ham-mode", "hstack-graph", "hstack-handoff", "hstack-preflight"];
   const loadedSkills = Array.isArray(onlyPlugin.skills) ? onlyPlugin.skills : [];
   const missingSkills = expectedSkills.filter((name) => !loadedSkills.includes(name));
   if (loadedSkills.length !== expectedSkills.length || missingSkills.length > 0) {

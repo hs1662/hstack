@@ -86,7 +86,7 @@ async function claudePlugin(ctx) {
   const entries = JSON.parse(r.stdout).filter(entry => entry?.id?.split("@")[0] === "hstack");
   if (entries.length > 1) return null;
   // installPath can point at a stale cache even when readFromFolder names the active checkout.
-  return { enabled: entries[0]?.enabled === true, path: entries[0]?.readFromFolder };
+  return { enabled: entries[0]?.enabled === true, path: entries[0]?.readFromFolder, id: entries[0]?.id ?? null };
 }
 
 // The install ledger and doctor must agree on exactly which bytes identify a copy.
@@ -116,15 +116,15 @@ async function D2(ctx) {
 }
 
 const claudeKeys = ["cwd", "hook_event_name", "permission_mode", "prompt", "prompt_id", "session_id", "transcript_path"];
-async function armedHost(ctx, host) {
-  const dir = join(ctx.dataDir, "doctor"), nonce = randomBytes(16).toString("hex"), base = join(dir, nonce);
+async function armedHost(ctx, host, probeDataDir = ctx.dataDir) {
+  const dir = join(probeDataDir, "doctor"), nonce = randomBytes(16).toString("hex"), base = join(dir, nonce);
   const prompt = `/ham-mode doctor-probe ${nonce}`;
   await mkdir(dir, { recursive: true, mode: 0o700 });
   await writeFile(`${base}.arm`, "", { flag: "wx", mode: 0o600 });
   try {
     const args = host === "claude" ? ["-p", prompt, "--output-format", "json", "--no-session-persistence", "--tools", ""]
       : ["-p", prompt, "--output-format", "json"];
-    const r = await command(ctx, host, args, { env: { ...ctx.env, PLUGIN_DATA: ctx.dataDir, CLAUDE_PLUGIN_DATA: ctx.dataDir } });
+    const r = await command(ctx, host, args, { env: { ...ctx.env, PLUGIN_DATA: probeDataDir, CLAUDE_PLUGIN_DATA: probeDataDir } });
     let receipt;
     try { receipt = JSON.parse(await readFile(`${base}.out`, "utf8")); } catch (err) {
       if (err.code === "ENOENT") return fail(`${host}: 훅 도달 기록이 없습니다 (종료 ${r.code}).`);
@@ -145,7 +145,10 @@ async function D3(ctx) {
   if (!ctx.live) return unknown("훅 미실행 시 모델에 도달할 수 있어 --live가 필요합니다.");
   const c = await claudePlugin(ctx);
   if (!c?.enabled || !c.path || !isAbsolute(c.path) || await realpath(c.path) !== await realpath(ctx.checkout)) return unknown("Claude enabled 및 체크아웃 직접 읽기 미확인");
-  return armedHost(ctx, "claude");
+  const claudeDataDir = typeof c.id === "string" && c.id.length > 0
+    ? join(configDir(ctx.env), "plugins", "data", c.id.replace(/[^A-Za-z0-9._-]/g, "-"))
+    : ctx.dataDir;
+  return armedHost(ctx, "claude", claudeDataDir);
 }
 async function D4(ctx) {
   if (!ctx.live) return unknown("훅 미실행 시 모델에 도달할 수 있어 --live가 필요합니다.");
@@ -310,7 +313,9 @@ async function observeShell(ctx, prompt, commands, slow = false) {
       writeFile(join(plugin, "hooks/hooks.json"), JSON.stringify({ hooks })), writeFile(join(plugin, "capture.mjs"), captureScript),
       writeFile(log, "", { mode: 0o600 }),
     ]);
-    const r = await command(ctx, "claude", ["-p", prompt, "--plugin-dir", plugin, "--no-session-persistence", "--output-format", "json",
+    // Isolate the short-lived observer from user-installed plugins (including global hstack itself,
+    // which intentionally denies Bash when --no-session-persistence leaves no transcript on disk).
+    const r = await command(ctx, "claude", ["-p", prompt, "--setting-sources", "", "--plugin-dir", plugin, "--no-session-persistence", "--output-format", "json",
       "--max-turns", "5", "--tools", "Bash", "--permission-mode", "dontAsk", "--allowedTools", ...commands.map(cmd => `Bash(${cmd})`)], {
       cwd, env: { ...ctx.env, HSTACK_DOCTOR_EVENTS: log, HSTACK_DOCTOR_COMMANDS: JSON.stringify(commands), HSTACK_DOCTOR_SLOW: slow ? "1" : "0" },
     });
@@ -371,11 +376,14 @@ export async function runDoctor(options = {}) {
     dataDir = resolveHostPaths(detectHost(env), env).dataDir, budgetMs = 10000, probeTimeoutMs = 8000, probes = PROBES } = options;
   const context = { live, env, checkout, dataDir };
   const deadline = performance.now() + budgetMs;
-  const results = await Promise.all(probes.filter(p => !p.live).map(p =>
-    runOne(p, context, exec, Math.min(deadline, performance.now() + probeTimeoutMs))));
+  const liveLimit = Math.min(options.probeTimeoutMs ?? 60000, options.budgetMs ?? 60000);
+  const results = await Promise.all(probes.filter(p => !p.live).map(p => {
+    const isArmedLiveHost = live && (p.id === "D3" || p.id === "D4");
+    const limit = isArmedLiveHost ? performance.now() + liveLimit : Math.min(deadline, performance.now() + probeTimeoutMs);
+    return runOne(p, context, exec, limit);
+  }));
   // Paid observations do not contend with the default latency measurements or consume their budget.
   if (live) {
-    const liveLimit = Math.min(options.probeTimeoutMs ?? 60000, options.budgetMs ?? 60000);
     results.push(...await Promise.all(probes.filter(p => p.live).map(p => runOne(p, context, exec, performance.now() + liveLimit))));
   }
   return { results, exitCode: results.some(r => r.status === "fail" || (strict && r.status === "unknown")) ? 1 : 0 };

@@ -46,7 +46,6 @@ export const FAST = [
   "ham-converge.test.mjs",
   "ham-cross-audit.test.mjs",
   "ham-detect.test.mjs",
-  "ham-graph-repair.test.mjs",
   "ham-plan.test.mjs",
   "ham-receipt.test.mjs",
   "ham-router.test.mjs",
@@ -64,6 +63,7 @@ export const FAST = [
   "v1-phase2-semantic-oracle.test.mjs",
   "v1-phase3-runtime-integration.test.mjs",
   "v1-phase4-homeostasis-bandit.test.mjs",
+  "v1-phase5-formal.test.mjs",
 ];
 
 export const FAULT = [

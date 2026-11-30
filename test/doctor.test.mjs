@@ -139,3 +139,46 @@ test("D6 the PreToolUse hook CLI exits 0 with a deny decision on broken JSON", a
   assert.equal(result.code, 0);
   assert.equal(permission(JSON.parse(result.stdout)), "deny");
 });
+
+test("L2–L4 observer probes isolate from global user plugins via --setting-sources ''", async () => {
+  const f = fixture();
+  const l4 = PROBES.find(p => p.id === "L4");
+  const observedArgs = [];
+  const report = await runDoctor({
+    ...f,
+    live: true,
+    probes: [l4],
+    exec: (cmd, args) => {
+      if (cmd === "claude") observedArgs.push(args);
+      return { code: 0, stdout: "{}", stderr: "", timedOut: false };
+    },
+  });
+  assert.equal(report.results.length, 1);
+  assert.equal(observedArgs.length, 1);
+  const idx = observedArgs[0].indexOf("--setting-sources");
+  assert.ok(idx >= 0, "observer claude invocation must pass --setting-sources");
+  assert.equal(observedArgs[0][idx + 1], "");
+});
+
+test("D3 arms the probe in Claude's plugin data directory derived from the installed plugin id", async () => {
+  const f = fixture();
+  const d3 = PROBES.find(p => p.id === "D3");
+  let armedClaudeDataDir = null;
+  const report = await runDoctor({
+    ...f,
+    live: true,
+    probes: [d3],
+    exec: (cmd, args, opts) => {
+      if (cmd === "claude" && args[0] === "plugin") {
+        return { code: 0, stdout: JSON.stringify([{ id: "hstack@hstack-local", enabled: true, readFromFolder: f.checkout }]), stderr: "", timedOut: false };
+      }
+      if (cmd === "claude" && args[0] === "-p") {
+        armedClaudeDataDir = opts.env?.CLAUDE_PLUGIN_DATA ?? null;
+        return { code: 0, stdout: JSON.stringify({ total_cost_usd: 0 }), stderr: "", timedOut: false };
+      }
+      return f.exec(cmd, args);
+    },
+  });
+  assert.equal(report.results.length, 1);
+  assert.equal(armedClaudeDataDir, join(f.env.HOME, ".claude", "plugins", "data", "hstack-hstack-local"));
+});

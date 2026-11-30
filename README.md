@@ -2,7 +2,7 @@
 
 [한국어](README.ko.md)
 
-`hstack` (v0.6.0) is a governance plugin for Antigravity CLI (`agy`) and Claude Code. It's built on Node.js 18+ ESM with zero npm dependencies. It combines a Korean-native thinking, UI, and response guard, a deterministic evidence-grounded completion gate with preflight vote-bypass enforcement, risk-tiered independent code auditing, fact-distilled cross-session handoff, zero-command autonomous governance (`smart` mode), and the daemonless local POSIX graph workflow (`hstack:graph` v2.0) in one plugin. See [Dual-host surface](#dual-host-surface) for how each host loads it.
+`hstack` (v1.0.0) is a cybernetic proof kernel and governance plugin for Antigravity CLI (`agy`) and Claude Code. It's built on Node.js 18+ ESM with zero npm dependencies. It combines a unified Unicode Korean-native thinking, UI, and response guard, an HLC incremental event ledger with CoW/Landlock turn isolation, semantic scope & dominator circuit breaker, V8 coverage & micro-mutation oracle, Bayesian noisy group-testing integrator with vector Lyapunov convergence, homeostasis/antigen/bandit self-regulation, TLA+ formally verified state invariants (`docs/formal/HstackV1Kernel.tla`), and the daemonless local POSIX graph workflow (`hstack:graph` v2.1) in one plugin. See [Dual-host surface](#dual-host-surface) for how each host loads it.
 
 ## ham-mode
 
@@ -49,7 +49,7 @@ For an eligible plan (observed tier 2 or higher), run `node "$PLUGIN_ROOT/script
 
 ### Layer 2: deterministic evidence-grounded completion gate
 
-- Eager MCP server (`mcp_config.json`, `scripts/mcp/server.mjs`, `version: "0.6.0"`) exposes `mcp_hstack_gate_verify_completion` (`verify_completion`) without requiring schema discovery turns.
+- Eager MCP server (`mcp_config.json`, `scripts/mcp/server.mjs`, `version: "1.0.0"`) exposes `mcp_hstack_gate_verify_completion` (`verify_completion`) without requiring schema discovery turns.
 - `PreToolUse` (`scripts/pre-tool-gate.mjs`) intercepts `^mcp_hstack_.*$` calls to return `decision: "auto_approve"`, set a Korean `toolSummary`, and inject hidden `_session` metadata (`conversationId`, `transcriptPath`, `cwd`) stripped before schema validation.
 - `scripts/governance/fact-ledger.mjs` and `scripts/governance/decide-gate.mjs` cross-check claimed `modified_files`, `inspected_files`, `verification_runs`, `unverified_scope`, and `self_assessment` against transcript read/write/execution/preflight/vote history and Git working tree state (`git status --porcelain`, `git diff --numstat`). Denied write calls (`PreToolUse` `deny`) and failed write tool steps (`ERROR`/`FAILED`) are excluded from `turnWrittenFiles`, `turnCodeWrittenFiles`, and `fileEditCounts`.
 - External MCP verification tools such as `mcp_agy-fast_fast_run_checks` (and `mcp_agy-fast_fast_apply_edits` / `mcp_agy-fast_apply_edits` for writes) are recognized directly in the ledger alongside `run_command`.
@@ -101,6 +101,7 @@ One tree carries two manifests. Agy reads `plugin.json`, `hooks.json`, and `mcp_
 ### Load and validate in Claude Code
 
 ```sh
+/plugin install hstack --marketplace hs1662/hstack
 claude plugin validate --strict --json .
 claude --plugin-dir /path/to/hstack
 ```
