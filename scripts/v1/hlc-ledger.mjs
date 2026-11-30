@@ -145,6 +145,10 @@ export function readIncrementalJsonl(filePath, cursorState = null, options = {})
     typeof options?.keepGenericNeedle === "string" && options.keepGenericNeedle.length > 0
       ? options.keepGenericNeedle.toLowerCase()
       : null;
+  const maxDeltaBytes =
+    typeof options?.maxDeltaBytes === "number" && options.maxDeltaBytes > 0
+      ? options.maxDeltaBytes
+      : 8 * 1024 * 1024;
   let fd;
   try {
     fd = openSync(filePath, "r");
@@ -219,6 +223,15 @@ export function readIncrementalJsonl(filePath, cursorState = null, options = {})
     lineCount = reset ? 0 : prev.lineCount;
 
     const deltaBytes = st.size - startOffset;
+    if (deltaBytes > maxDeltaBytes) {
+      return {
+        records: [],
+        cursor: prev,
+        bytesRead: 0,
+        reset,
+        overflow: true,
+      };
+    }
     if (deltaBytes <= 0) {
       nextTailLen = Math.min(startOffset, TAIL_HASH_BYTES);
       nextTailHash = nextTailLen > 0 ? readFileRangeHash(fd, startOffset - nextTailLen, nextTailLen) : "";
@@ -263,12 +276,14 @@ export function readIncrementalJsonl(filePath, cursorState = null, options = {})
         const headText = lineBuf.subarray(0, Math.min(lineBuf.length, 256)).toString("utf8");
         if (/"type"\s*:\s*"GENERIC"/.test(headText)) {
           if (lineBuf.length > maxGenericLineBytes) {
+            records.push({ type: "GENERIC", __skippedGeneric: true });
             lineCount += 1;
             return true;
           }
           if (keepGenericNeedle !== null) {
             const lower = lineBuf.toString("utf8").toLowerCase();
             if (!lower.includes(keepGenericNeedle)) {
+              records.push({ type: "GENERIC", __skippedGeneric: true });
               lineCount += 1;
               return true;
             }
@@ -337,10 +352,50 @@ export function readIncrementalJsonl(filePath, cursorState = null, options = {})
 }
 
 // Scans only the OverlayFS upperdir: O(delta_changed) instead of O(total_repo_files).
-export function scanOverlayUpper(upperDir) {
+// When lowerDir is supplied (or xattr marks an opaque dir), detects replaced directories so deletions are preserved.
+export function scanOverlayUpper(upperDir, { lowerDir = null } = {}) {
   const modified = [];
   const deleted = [];
   const entriesForMerkle = [];
+
+  function isOpaqueDir(absPath) {
+    if (process.platform !== "linux") return false;
+    try {
+      const out = execFileSync("getfattr", ["--only-values", "-n", "trusted.overlay.opaque", absPath], {
+        encoding: "utf8",
+        timeout: 1000,
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      if (out.trim() === "y") return true;
+    } catch {
+    }
+    try {
+      const out = execFileSync("getfattr", ["--only-values", "-n", "user.overlay.opaque", absPath], {
+        encoding: "utf8",
+        timeout: 1000,
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      if (out.trim() === "y") return true;
+    } catch {
+    }
+    return false;
+  }
+
+  function collectLowerDeleted(lowerSubDir, relPrefix, upperNames) {
+    let lowerEntries;
+    try {
+      lowerEntries = readdirSync(lowerSubDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    lowerEntries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const entry of lowerEntries) {
+      if (upperNames.has(entry.name)) continue;
+      const rel = relPrefix ? posix.join(relPrefix, entry.name) : entry.name;
+      deleted.push(rel);
+      entriesForMerkle.push(`D\0${rel}`);
+    }
+  }
 
   function walk(absDir, relPrefix) {
     let dirents;
@@ -351,6 +406,11 @@ export function scanOverlayUpper(upperDir) {
       throw error;
     }
     dirents.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+
+    if (relPrefix && lowerDir && isOpaqueDir(absDir)) {
+      const upperNames = new Set(dirents.map((d) => d.name));
+      collectLowerDeleted(join(lowerDir, relPrefix), relPrefix, upperNames);
+    }
 
     for (const dirent of dirents) {
       const absPath = join(absDir, dirent.name);

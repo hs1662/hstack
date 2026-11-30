@@ -17,8 +17,12 @@ import { candidateLockReason, candidatePath, chainId, chainRefs, provision, rele
 import { autoRelease, sealedEvidenceFile } from "./write-attempts.mjs";
 import { recordPersistentAntigen } from "../v1/antigen-store.mjs";
 
+export function resolveIntegratorAntigenDataDir(ctx, env = process.env) {
+  return ctx?.antigenDataDir || env?.CLAUDE_PLUGIN_DATA || env?.PLUGIN_DATA || env?.HSTACK_DATA_DIR || "";
+}
+
 function recordIntegratorAntigens(ctx, workspace, nodes, signature, severity = 1.0) {
-  const dataDir = ctx?.antigenDataDir || process.env.HSTACK_DATA_DIR || process.env.PLUGIN_DATA || "";
+  const dataDir = resolveIntegratorAntigenDataDir(ctx);
   if (!dataDir || !workspace) return;
   try {
     for (const node of nodes) {

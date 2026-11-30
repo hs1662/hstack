@@ -94,6 +94,7 @@ export function decideIncrementalHookAction({
   transcriptPath,
   dataDir = resolvePluginDataDir(),
   lastUserInput,
+  maxDeltaBytes = COLD_FULL_SCAN_FALLBACK_BYTES,
   ...analyzerOptions
 } = {}) {
   if (typeof transcriptPath !== "string" || transcriptPath.trim().length === 0) {
@@ -122,7 +123,11 @@ export function decideIncrementalHookAction({
   const delta = readIncrementalJsonl(preferredPath, prev?.cursor ?? null, {
     maxGenericLineBytes: MAX_GENERIC_PROBE_BYTES,
     keepGenericNeedle: PRE_TOOL_DENIAL_NEEDLE,
+    maxDeltaBytes,
   });
+  if (delta.overflow) {
+    return null;
+  }
 
   // If a reset swapped in a Claude-formatted file, bail out cleanly so the Claude pipeline handles it.
   if (delta.reset && delta.records.length > 0 && !isAgyTranscriptFile(preferredPath, delta.records[0])) {
@@ -149,6 +154,9 @@ export function decideIncrementalHookAction({
     } else if (parsed.type === "GENERIC") {
       ordinal = resultOrdinal;
       resultOrdinal += 1;
+      if (parsed.__skippedGeneric === true) {
+        continue;
+      }
     }
     const step = recordToStep(parsed, idx);
     if (!step) continue;

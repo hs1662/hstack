@@ -29,6 +29,7 @@ import {
   buildCircuitBreakerDenyReason,
 } from "./governance/constants.mjs";
 import { detectDestructiveEdit, normalizeWriteOperations } from "./governance/destructive-edit.mjs";
+import { analyzeDominatorCircuitBreaker } from "./v1/semantic-scope.mjs";
 import {
   extractToolPaths,
   leavesDetachedShellWork,
@@ -380,9 +381,6 @@ function handleWriteToolCircuitBreaker(toolCall, { cwd, transcriptPath, conversa
 
   const effectiveCid = resolveEffectiveConversationKey(conversationId, cwd);
   const turnKey = `${effectiveCid}:${turnStartStepIndex}`;
-  if (hasAutonomyTurnFlag({ conversationId: effectiveCid, flagName: "circuitBreakerTurns", turnKey, dataDir })) {
-    return { decision: "allow" };
-  }
 
   const baseThresholds = resolveAutonomyThresholds(dataDir, governanceConfig);
   const existingContentsByPath =
@@ -409,7 +407,7 @@ function handleWriteToolCircuitBreaker(toolCall, { cwd, transcriptPath, conversa
     }
   }
 
-  const inspection = detectDestructiveEdit({
+  let inspection = detectDestructiveEdit({
     toolName: toolCall.name,
     toolInput: toolCall.args,
     cwd,
@@ -418,6 +416,54 @@ function handleWriteToolCircuitBreaker(toolCall, { cwd, transcriptPath, conversa
     config: governanceConfig,
     thresholds,
   });
+
+  if (!inspection.destructive) {
+    const ops = normalizeWriteOperations(toolCall.name, toolCall.args, cwd, gitRoot);
+    for (const op of ops) {
+      const info = existingContentsByPath instanceof Map ? existingContentsByPath.get(op.targetPath) : null;
+      const effectivePath = (info && typeof info === "object" && typeof info.effectivePath === "string" && info.effectivePath) || op.targetPath;
+      if (!/\.(?:[cm]?js|[cm]?ts|jsx|tsx)$/i.test(effectivePath)) continue;
+      const baseline = typeof info === "string" ? info : info && typeof info === "object" && typeof info.content === "string" ? info.content : "";
+      if (!baseline) continue;
+      let proposed = "";
+      if (op.isFullOverwrite) {
+        proposed = typeof op.fullContent === "string" ? op.fullContent : "";
+      } else if (op.isAppend) {
+        proposed = baseline + (typeof op.fullContent === "string" ? op.fullContent : "");
+      } else if (Array.isArray(op.hunks) && op.hunks.length > 0) {
+        proposed = baseline;
+        for (const h of op.hunks) {
+          if (typeof h.oldText === "string" && h.oldText.length > 0 && proposed.includes(h.oldText)) {
+            proposed = proposed.replace(h.oldText, typeof h.newText === "string" ? h.newText : "");
+          }
+        }
+      }
+      if (!proposed || proposed === baseline) continue;
+      try {
+        const dom = analyzeDominatorCircuitBreaker({
+          targetPath: effectivePath,
+          baselineContent: baseline,
+          proposedContent: proposed,
+          deleteLinesThreshold: thresholds.destructiveDeleteLines,
+        });
+        const domViolations = Array.isArray(dom.violations)
+          ? dom.violations.filter((v) => v?.kind !== "cumulative_sensitive_mass_delete")
+          : [];
+        if (dom.blocked && domViolations.length > 0) {
+          const domGuards = [...new Set(domViolations.map((v) => v.guard || v.kind).filter(Boolean))];
+          inspection = {
+            destructive: true,
+            targetPath: effectivePath,
+            reasons: [...new Set(["dominator_bypass", ...domViolations.map((v) => v.kind).filter(Boolean)])],
+            deletedLines: Math.max(0, baseline.split("\n").length - proposed.split("\n").length),
+            removedPrimitives: domGuards,
+          };
+          break;
+        }
+      } catch {
+      }
+    }
+  }
 
   if (!inspection.destructive) {
     return { decision: "allow" };
@@ -440,17 +486,16 @@ function handleWriteToolCircuitBreaker(toolCall, { cwd, transcriptPath, conversa
     }
   }
 
+  // Deduplicate audit log emission per turn while keeping the circuit breaker persistently enforced
+  // until a verified challenger verdict or user vote unlocks the turn (TLA+ CircuitBreakerEnforced).
   const claimed = claimAutonomyTurnFlag({
     conversationId: effectiveCid,
     flagName: "circuitBreakerTurns",
     turnKey,
     dataDir,
   });
-  if (claimed === false) {
-    return { decision: "allow" };
-  }
 
-  if (options?.skipAuditLog !== true) {
+  if (options?.skipAuditLog !== true && claimed !== false) {
     appendAuditRecord(
       {
         ts: new Date().toISOString(),

@@ -2,7 +2,8 @@
 // Control-Flow Dominator Circuit Breaker, and HMAC-signed diffDigest release tokens.
 import { execFileSync } from "node:child_process";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { posix } from "node:path";
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, posix } from "node:path";
 
 const CRITICAL_EFFECTS = new Set(["schema", "lock"]);
 const ALLOWED_TOKEN_ISSUERS = new Set(["hstack-challenger", "user_vote", "human_sign_off"]);
@@ -2042,12 +2043,38 @@ export function issueReleaseToken({
   return { ...payload, signature };
 }
 
+function loadPersistentUsedTokenIds(storePath) {
+  if (!existsSync(storePath)) return new Set();
+  const parsed = JSON.parse(readFileSync(storePath, "utf8"));
+  if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.usedTokenIds)) {
+    throw new Error("corrupt release token store");
+  }
+  return new Set(parsed.usedTokenIds.filter((id) => typeof id === "string" && SAFE_TOKEN_ID_RE.test(id)));
+}
+
+function savePersistentUsedTokenIds(storePath, usedSet) {
+  mkdirSync(dirname(storePath), { recursive: true });
+  const ids = [...usedSet].slice(-2048);
+  const tmp = `${storePath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  try {
+    writeFileSync(tmp, `${JSON.stringify({ schemaVersion: 1, usedTokenIds: ids })}\n`, { encoding: "utf8", flag: "wx", mode: 0o600 });
+    renameSync(tmp, storePath);
+  } catch (err) {
+    try {
+      unlinkSync(tmp);
+    } catch {
+    }
+    throw err;
+  }
+}
+
 export function verifyReleaseToken({
   token,
   secret,
   expectedDiffDigest,
   expectedTargetPath,
   usedTokenIds = null,
+  usedTokenStorePath = null,
   consume = false,
   nowMs = Date.now(),
 } = {}) {
@@ -2079,6 +2106,17 @@ export function verifyReleaseToken({
   if (token.expiresAt <= token.issuedAt || nowMs > token.expiresAt) {
     return { valid: false, reason: "expired" };
   }
+  let persistentUsed = null;
+  if (typeof usedTokenStorePath === "string" && usedTokenStorePath.trim().length > 0) {
+    try {
+      persistentUsed = loadPersistentUsedTokenIds(usedTokenStorePath);
+    } catch {
+      return { valid: false, reason: "token_store_unreadable" };
+    }
+    if (persistentUsed.has(token.tokenId)) {
+      return { valid: false, reason: "replayed_token" };
+    }
+  }
   const replayStore = usedTokenIds instanceof Set ? usedTokenIds : DEFAULT_USED_TOKEN_IDS;
   if (replayStore.has(token.tokenId)) {
     return { valid: false, reason: "replayed_token" };
@@ -2106,6 +2144,14 @@ export function verifyReleaseToken({
   }
   if (consume) {
     replayStore.add(token.tokenId);
+    if (persistentUsed && typeof usedTokenStorePath === "string" && usedTokenStorePath.trim().length > 0) {
+      persistentUsed.add(token.tokenId);
+      try {
+        savePersistentUsedTokenIds(usedTokenStorePath, persistentUsed);
+      } catch {
+        return { valid: false, reason: "token_store_unwritable" };
+      }
+    }
   }
   return { valid: true, reason: "ok", issuer: token.issuer, tokenId: token.tokenId };
 }

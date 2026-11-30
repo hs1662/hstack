@@ -432,8 +432,8 @@ describe("Phase 4 DR-05: contextual bandit (LinUCB & Thompson Sampling) tier cal
       assert.match(stripped, /한국어/);
 
       assert.equal(normalizeRelPath("src//nested/./a.mjs"), "src/nested/a.mjs");
-      assert.equal(normalizeRelPath("../escape.mjs"), "*");
-      assert.equal(normalizeRelPath("/etc/passwd"), "*");
+      assert.equal(normalizeRelPath("../escape.mjs"), null);
+      assert.equal(normalizeRelPath("/etc/passwd"), null);
     } finally {
       rmSync(dataDir, { recursive: true, force: true });
     }

@@ -370,7 +370,7 @@ describe("decideGate Silent-on-Green vs Stop-on-Red", () => {
 });
 
 describe("pre-tool-gate write circuit breaker", () => {
-  it("denies first destructive edit once, allows retry to avoid deadlock, blocks unvoted RETHINK persistently, and exempts non-main/manual/off", () => {
+  it("denies destructive edits persistently until challenger completes, blocks unvoted RETHINK persistently, and exempts non-main/manual/off", () => {
     const dataDir = createTempDir("hstack-cb-");
     const ws = createTempDir("hstack-cb-ws-");
     const verifyFile = join(ws, "auth", "verify.mjs");
@@ -406,12 +406,27 @@ describe("pre-tool-gate write circuit breaker", () => {
     assert.equal(firstDeny.decision, "deny");
     assert.equal(analyzeField("content", firstDeny.reason).status, "korean");
 
-    // 2nd attempt in same turn must NOT loop-deny
-    const secondAllow = handlePreToolGate(destructiveCallPayload, {
+    // v1.0 stateful circuit breaker: 2nd unreviewed destructive attempt in same turn remains denied
+    const secondDeny = handlePreToolGate(destructiveCallPayload, {
       dataDir,
       existingContentsByPath: new Map([["auth/verify.mjs", "return timingSafeEqual(a, b);"]]),
     });
-    assert.equal(secondAllow.decision, "allow");
+    assert.equal(secondDeny.decision, "deny");
+
+    // Once challenger completes with PROCEED, the edit is allowed
+    const unlockedAllow = handlePreToolGate(destructiveCallPayload, {
+      dataDir,
+      existingContentsByPath: new Map([["auth/verify.mjs", "return timingSafeEqual(a, b);"]]),
+      ledger: {
+        transcriptAvailable: true,
+        sessionRole: "main",
+        turnStartStepIndex: 0,
+        pendingAsyncChallenges: 0,
+        turnPreflightChallenges: [{ verdict: "PROCEED", completedStepIndex: 4, mode: "auto" }],
+        turnUserVotes: [],
+      },
+    });
+    assert.equal(unlockedAllow.decision, "allow");
 
     // Non-destructive edit passes with allow
     const safeAllow = handlePreToolGate(

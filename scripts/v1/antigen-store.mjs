@@ -12,13 +12,14 @@ export const DEFAULT_ANTIGEN_HALF_LIFE_MS = 7 * 24 * 60 * 60 * 1000;
 export const ANTIGEN_ESCALATION_BOOST = 1.5;
 
 export function normalizeRelPath(rawPath) {
-  if (typeof rawPath !== "string") return "*";
+  if (typeof rawPath !== "string") return null;
   const slashified = rawPath.trim().replace(/\\/g, "/");
-  if (!slashified || slashified === "*") return "*";
-  if (/^[A-Za-z]:/.test(slashified) || slashified.startsWith("/")) return "*";
+  if (!slashified) return null;
+  if (slashified === "*") return "*";
+  if (/^[A-Za-z]:/.test(slashified) || slashified.startsWith("/")) return null;
   const normalized = posix.normalize(slashified).replace(/^\.\//, "").replace(/\/$/, "");
   if (!normalized || normalized === "." || normalized === ".." || normalized.startsWith("../")) {
-    return "*";
+    return null;
   }
   return normalized;
 }
@@ -43,6 +44,7 @@ function parseEntriesIntoStore(raw) {
     const signature = normalizeSignature(item.signature);
     if (!signature) continue;
     const path = normalizeRelPath(item.path);
+    if (!path) continue;
     const key = `${path}::${signature}`;
     const count = Number.isInteger(item.count) && item.count >= 1 ? item.count : 1;
     const weight = Number.isFinite(item.weight) && item.weight > 0 ? Math.min(10, item.weight) : 1;
@@ -127,6 +129,7 @@ export function recordPersistentAntigen({
   const cleanSig = normalizeSignature(signature);
   if (!cleanSig || (!cwd && !gitRoot)) return null;
   const cleanPath = normalizeRelPath(path);
+  if (!cleanPath) return null;
   const filePath = resolveAntigenStorePath({ cwd, gitRoot, dataDir });
   try {
     return withSessionLock(filePath, () => {
@@ -162,10 +165,16 @@ export function queryPersistentImmuneBoost({
 
   const cleanSig = normalizeSignature(signature);
   const pathList = [];
-  if (typeof path === "string" && path.trim().length > 0) pathList.push(normalizeRelPath(path));
+  if (typeof path === "string" && path.trim().length > 0) {
+    const norm = normalizeRelPath(path);
+    if (norm) pathList.push(norm);
+  }
   if (Array.isArray(paths)) {
     for (const p of paths) {
-      if (typeof p === "string" && p.trim().length > 0) pathList.push(normalizeRelPath(p));
+      if (typeof p === "string" && p.trim().length > 0) {
+        const norm = normalizeRelPath(p);
+        if (norm) pathList.push(norm);
+      }
     }
   }
   const uniquePaths = [...new Set(pathList)];
@@ -213,18 +222,24 @@ export function queryPersistentImmuneBoost({
     });
   }
 
-  const maxPathBoost = boostByPath.size > 0 ? Math.max(...boostByPath.values()) : maxBoost;
-  const effectiveMax = Math.max(maxBoost, maxPathBoost);
+  const specificTotalBoost = [...boostByPath.values()].reduce((acc, v) => acc + v, 0);
+  const maxPathBoost = boostByPath.size > 0 ? Math.max(...boostByPath.values()) : 0;
+  const effectiveMax = boostByPath.size > 0 ? Math.max(maxBoost, maxPathBoost) : maxBoost;
   const matchedPaths = [...boostByPath.entries()]
     .filter(([, b]) => b >= ANTIGEN_ESCALATION_BOOST)
     .map(([p]) => p)
     .sort();
+  // Wildcard "*" entries alone never escalate specific workspace paths.
+  const canEscalate =
+    targetSet.size === 0 || targetSet.has("*")
+      ? effectiveMax >= ANTIGEN_ESCALATION_BOOST || totalBoost >= ANTIGEN_ESCALATION_BOOST
+      : maxPathBoost >= ANTIGEN_ESCALATION_BOOST || specificTotalBoost >= ANTIGEN_ESCALATION_BOOST;
 
   return {
     maxBoost: Number(effectiveMax.toFixed(6)),
     totalBoost: Number(totalBoost.toFixed(6)),
     hits,
-    escalate: effectiveMax >= ANTIGEN_ESCALATION_BOOST || totalBoost >= ANTIGEN_ESCALATION_BOOST,
+    escalate: canEscalate,
     matchedPaths,
     matchedAntigens: matchedAntigens.sort((a, b) => b.boost - a.boost).slice(0, 16),
   };

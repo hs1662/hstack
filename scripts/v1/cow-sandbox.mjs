@@ -54,6 +54,12 @@ if libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
     sys.stderr.write(f"prctl(PR_SET_NO_NEW_PRIVS) failed: errno={err}\\n")
     sys.exit(126)
 
+# Probe running kernel Landlock ABI version and dynamically include REFER (v2) / TRUNCATE (v3).
+LANDLOCK_CREATE_RULESET_VERSION = 1 << 0
+abi = libc.syscall(SYS_CREATE, None, 0, LANDLOCK_CREATE_RULESET_VERSION)
+if abi < 1:
+    abi = 1
+
 # Landlock ABI v1 write/mutate access flags (read & execute remain open for shared libs/binaries).
 WRITE_MASK = (
     (1 << 1)  |  # WRITE_FILE
@@ -68,6 +74,11 @@ WRITE_MASK = (
     (1 << 12)    # MAKE_SYM
 )
 FILE_WRITE_MASK = (1 << 1)
+if abi >= 2:
+    WRITE_MASK |= (1 << 13)       # REFER
+if abi >= 3:
+    WRITE_MASK |= (1 << 14)       # TRUNCATE
+    FILE_WRITE_MASK |= (1 << 14)  # TRUNCATE
 
 class RulesetAttr(ctypes.Structure):
     _fields_ = [("handled_access_fs", ctypes.c_uint64)]
