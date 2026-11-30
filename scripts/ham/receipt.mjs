@@ -147,6 +147,7 @@ export function judgeReceipt({ plan, runs, changed, digests, tree, run = null })
   });
   const verdict = (() => {
     if (run && (run.status !== "completed" || !run.accepted)) return "RUN_INCOMPLETE";
+    if (run && !run.landed) return "NOT_LANDED";
     if (oracles.some((o) => o.pinLine === null)) return "NOT_PINNED";
     if (oracles.some((o) => !o.post)) return "NO_RUN";
     if (oracles.some((o) => !o.latest.ok)) return "FAIL";

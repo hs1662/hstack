@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   closeSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -20,9 +21,23 @@ import { join, posix } from "node:path";
 
 const SAFE_NODE_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const DEFAULT_CHUNK_BYTES = 64 * 1024;
+const PREFIX_HASH_BYTES = 512;
 const MAX_HLC_PT = 0xffffffffffff;
 const MAX_HLC_LC = 0xffffff;
 const UNSAFE_OVERLAY_PATH_RE = /[,:\0\r\n]/;
+
+function readFilePrefixHash(fd, fileSize) {
+  const len = Math.min(fileSize, PREFIX_HASH_BYTES);
+  if (len <= 0) return "";
+  const buf = Buffer.allocUnsafe(len);
+  let got = 0;
+  while (got < len) {
+    const n = readSync(fd, buf, got, len - got, got);
+    if (n <= 0) break;
+    got += n;
+  }
+  return createHash("sha256").update(buf.subarray(0, got)).digest("hex");
+}
 
 function assertBoundedInt(value, name, max = Number.MAX_SAFE_INTEGER) {
   if (!Number.isSafeInteger(value) || value < 0 || value > max) {
@@ -105,16 +120,17 @@ export function parseHlc(str) {
 }
 
 // O(delta) JSONL byte-offset reader: only reads newly appended complete lines since cursor.offset.
+// Detects inode rotation, device change, truncation, and same-inode in-place prefix rewrites.
 export function readIncrementalJsonl(filePath, cursorState = null) {
-  const prev = cursorState ?? { offset: 0, inode: null, lineCount: 0 };
-  let st;
+  const prev = cursorState ?? { offset: 0, inode: null, dev: null, prefixHash: null, prefixLen: 0, lineCount: 0 };
+  let fd;
   try {
-    st = statSync(filePath);
+    fd = openSync(filePath, "r");
   } catch (error) {
     if (error.code === "ENOENT") {
       return {
         records: [],
-        cursor: { offset: 0, inode: null, lineCount: 0 },
+        cursor: { offset: 0, inode: null, dev: null, prefixHash: null, prefixLen: 0, lineCount: 0 },
         bytesRead: 0,
         reset: prev.offset > 0,
       };
@@ -122,27 +138,57 @@ export function readIncrementalJsonl(filePath, cursorState = null) {
     throw error;
   }
 
-  const currentInode = Number(st.ino);
-  const reset =
-    (prev.inode !== null && prev.inode !== currentInode) ||
-    st.size < prev.offset;
-  const startOffset = reset ? 0 : prev.offset;
-  let lineCount = reset ? 0 : prev.lineCount;
-
-  const deltaBytes = st.size - startOffset;
-  if (deltaBytes <= 0) {
-    return {
-      records: [],
-      cursor: { offset: startOffset, inode: currentInode, lineCount },
-      bytesRead: 0,
-      reset,
-    };
-  }
-
-  const buf = Buffer.allocUnsafe(deltaBytes);
-  const fd = openSync(filePath, "r");
+  let currentInode = null;
+  let currentDev = null;
+  let currentPrefixLen = 0;
+  let currentPrefixHash = "";
   let totalRead = 0;
+  let slice = Buffer.alloc(0);
+  let reset = false;
+  let startOffset = 0;
+  let lineCount = 0;
+
   try {
+    const st = fstatSync(fd);
+    currentInode = Number(st.ino);
+    currentDev = Number(st.dev);
+    currentPrefixLen = Math.min(st.size, PREFIX_HASH_BYTES);
+    currentPrefixHash = readFilePrefixHash(fd, st.size);
+    const prevPrefixLen = Number.isInteger(prev.prefixLen) ? prev.prefixLen : 0;
+    let prefixMismatch = false;
+    if (prev.offset > 0 && typeof prev.prefixHash === "string" && prev.prefixHash.length > 0 && prevPrefixLen > 0) {
+      const checkHash = prevPrefixLen === currentPrefixLen
+        ? currentPrefixHash
+        : readFilePrefixHash(fd, Math.min(st.size, prevPrefixLen));
+      prefixMismatch = checkHash !== prev.prefixHash;
+    }
+    const devMismatch = prev.dev !== null && prev.dev !== undefined && prev.dev !== currentDev;
+    reset =
+      (prev.inode !== null && prev.inode !== currentInode) ||
+      devMismatch ||
+      st.size < prev.offset ||
+      prefixMismatch;
+    startOffset = reset ? 0 : prev.offset;
+    lineCount = reset ? 0 : prev.lineCount;
+
+    const deltaBytes = st.size - startOffset;
+    if (deltaBytes <= 0) {
+      return {
+        records: [],
+        cursor: {
+          offset: startOffset,
+          inode: currentInode,
+          dev: currentDev,
+          prefixHash: currentPrefixHash,
+          prefixLen: currentPrefixLen,
+          lineCount,
+        },
+        bytesRead: 0,
+        reset,
+      };
+    }
+
+    const buf = Buffer.allocUnsafe(deltaBytes);
     while (totalRead < deltaBytes) {
       const n = readSync(
         fd,
@@ -154,16 +200,23 @@ export function readIncrementalJsonl(filePath, cursorState = null) {
       if (n <= 0) break;
       totalRead += n;
     }
+    slice = totalRead === deltaBytes ? buf : buf.subarray(0, totalRead);
   } finally {
     closeSync(fd);
   }
 
-  const slice = totalRead === deltaBytes ? buf : buf.subarray(0, totalRead);
   const lastNewline = slice.lastIndexOf(0x0a);
   if (lastNewline === -1) {
     return {
       records: [],
-      cursor: { offset: startOffset, inode: currentInode, lineCount },
+      cursor: {
+        offset: startOffset,
+        inode: currentInode,
+        dev: currentDev,
+        prefixHash: currentPrefixHash,
+        prefixLen: currentPrefixLen,
+        lineCount,
+      },
       bytesRead: 0,
       reset,
     };
@@ -174,7 +227,7 @@ export function readIncrementalJsonl(filePath, cursorState = null) {
   const lines = completeText.split("\n");
   const records = [];
   for (const raw of lines) {
-    const trimmed = raw.trim();
+    const trimmed = raw.replace(/^\uFEFF/, "").trim();
     if (!trimmed) continue;
     try {
       records.push(JSON.parse(trimmed));
@@ -189,6 +242,9 @@ export function readIncrementalJsonl(filePath, cursorState = null) {
     cursor: {
       offset: startOffset + consumedBytes,
       inode: currentInode,
+      dev: currentDev,
+      prefixHash: currentPrefixHash,
+      prefixLen: currentPrefixLen,
       lineCount,
     },
     bytesRead: consumedBytes,

@@ -318,14 +318,32 @@ async function finish(ctx, p, repair) {
   });
 }
 
+const releasableWorkerStatuses = new Set(["accepted", "failed_logic", "held_flaky", "held_conflict"]);
+
 // One worktree release per op id: a transaction replays by op id, so members after the first get a derived one.
 // The derived id starts with a reserved prefix, which dispatch refuses from a host, so no host op id can equal it.
 async function releaseWorkers(ctx, ids) {
   const s = await head(ctx);
   for (const [i, id] of ids.entries()) {
     const n = s.nodes[id], w = Object.values(s.worktrees).find(w => w.kind === "worker" && w.nodeId === id && w.epoch === n.attempt?.epoch);
-    if (w && w.phase !== "released" && ["accepted", "failed_logic", "held_flaky"].includes(n.status)) {
+    if (w && w.phase !== "released" && releasableWorkerStatuses.has(n.status)) {
       await autoRelease(i ? { ...ctx, opId: `@hstack-worktree/m${i}/${ctx.opId}` } : ctx, w.instructionPath, n.status);
+    }
+  }
+}
+
+// Idempotently reclaim any settled worker worktree whose node already reached a terminal or repairable state
+// (for example after a crash between status persistence and post-transaction worktree release).
+async function sweepReleasableWorkers(ctx) {
+  const s = await head(ctx);
+  if (s?.schemaVersion !== 2) return;
+  for (const [wtId, w] of Object.entries(s.worktrees)) {
+    if (w.kind !== "worker" || !w.settled || w.phase === "released") continue;
+    const n = s.nodes[w.nodeId];
+    if (!n) continue;
+    const staleAttempt = n.attempt?.epoch !== w.epoch || n.highestIssuedEpoch !== w.epoch;
+    if (staleAttempt || releasableWorkerStatuses.has(n.status)) {
+      await autoRelease({ ...ctx, opId: `@hstack-worktree/sweep/${wtId}` }, w.instructionPath, staleAttempt ? "stale" : n.status);
     }
   }
 }
@@ -400,6 +418,7 @@ async function planned(s, cid) {
 
 export async function integrate(ctx) {
   await recoverPublication(ctx);
+  await sweepReleasableWorkers(ctx);
   for (;;) {
     try {
       const result = await transition(ctx, { type: "Integrated", opId: ctx.opId, payload: ctx.payload, guard: ctx.guard }, async (s, io) => {

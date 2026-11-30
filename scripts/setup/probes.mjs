@@ -8,7 +8,7 @@ import { assertLocalFs } from "../graph/fs-guard.mjs";
 import { HAM_EXPLICIT_MESSAGE, HAM_NATURAL_MESSAGE, KOREAN_THINKING_ANCHOR_MESSAGE, PROMPT_ROUTE_SYSTEM_MESSAGE,
   INJECT_STEP_BUDGET_BYTES, INJECT_TURN_BUDGET_BYTES } from "../governance/constants.mjs";
 import { isHostGeneratedPrompt } from "../host/claude-transcript.mjs";
-import { detectHost, resolveHostPaths } from "../host/host-adapter.mjs";
+import { detectHost, resolveClaudeConfigDir, resolveHostPaths } from "../host/host-adapter.mjs";
 
 const pass = detail => ({ status: "pass", detail });
 const fail = detail => ({ status: "fail", detail });
@@ -155,9 +155,7 @@ async function D4(ctx) {
 }
 
 function configDir(env) {
-  if (env.CLAUDE_CONFIG_DIR) return env.CLAUDE_CONFIG_DIR;
-  if (!env.HOME) throw new Error("HOME이 없어 Claude 설정 위치를 확인하지 못했습니다.");
-  return join(env.HOME, ".claude");
+  return resolveClaudeConfigDir(env);
 }
 async function transcriptSample(ctx) {
   const latest = [];

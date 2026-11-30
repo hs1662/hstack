@@ -3,7 +3,8 @@
 import { appendAuditRecord } from "./governance/audit-log.mjs";
 import { readGovernanceConfig, resolveAutonomyMode, resolveAutonomyThresholds } from "./governance/config.mjs";
 import { DEFAULT_POLLUTION_THRESHOLDS, buildAutoHandoffSystemMessage } from "./governance/constants.mjs";
-import { detectSessionRoleFromHeaderSteps, readFactLedgerAndSteps, readTurnLedger } from "./governance/fact-ledger.mjs";
+import { decideIncrementalHookAction } from "./governance/cursor-cache.mjs";
+import { classifyCommand, detectSessionRoleFromHeaderSteps, readFactLedgerAndSteps, readTurnLedger } from "./governance/fact-ledger.mjs";
 import {
   claimAutonomyTurnFlag,
   markPreflightChallengeLogged,
@@ -86,6 +87,129 @@ function tryLogCompletedPreflightChallenges(conversationId, ledger, dataDir) {
   }
 }
 
+export function checkRealtimeThrashing({
+  conversationId = "",
+  cwd = "",
+  transcriptPath = "",
+  dataDir = resolvePluginDataDir(),
+  governanceConfig = null,
+  ledger = null,
+  toolUseId = "",
+  failedCommand = "",
+  failedExecution = false,
+} = {}) {
+  try {
+    const resolvedLedger = ledger ?? (transcriptPath ? readTurnLedger(transcriptPath, cwd, "") : null);
+    if (!resolvedLedger?.transcriptAvailable || resolvedLedger.sessionRole !== "main") {
+      return null;
+    }
+    const cfg = governanceConfig ?? readGovernanceConfig(dataDir);
+    const autonomyMode = resolveAutonomyMode(dataDir, cfg);
+    const tokens = resolvedLedger.latestTokens ?? { inputTokens: null, cacheReadTokens: null, outputTokens: null };
+
+    // PostToolUseFailure can fire before the host flushes the matching tool_result row into the transcript.
+    let unrecordedFailure = false;
+    let unrecordedVerifyFailure = false;
+    if (failedExecution) {
+      const existing = toolUseId
+        ? (resolvedLedger.turnExecutions ?? []).find((entry) => entry?.toolUseId === toolUseId)
+        : null;
+      if (!existing || existing.hasResult !== true) {
+        unrecordedFailure = true;
+        const isVerification = existing
+          ? existing.kind === "verification"
+          : typeof failedCommand === "string" && failedCommand.trim().length > 0 && classifyCommand(failedCommand) === "verification";
+        if (isVerification) {
+          unrecordedVerifyFailure = true;
+        }
+      }
+    }
+
+    const failedExecutionsInTurn = (resolvedLedger.turnFailedExecutionCount ?? 0) + (unrecordedFailure ? 1 : 0);
+    const turnVerifyFailures = (resolvedLedger.turnVerifyFailures ?? 0) + (unrecordedVerifyFailure ? 1 : 0);
+    const turnConsecutiveVerifyFailures =
+      (resolvedLedger.turnConsecutiveVerifyFailures ?? 0) + (unrecordedVerifyFailure ? 1 : 0);
+
+    if (conversationId) {
+      const thresholds = {
+        ...DEFAULT_POLLUTION_THRESHOLDS,
+        ...(cfg?.pollutionThresholds && typeof cfg.pollutionThresholds === "object" ? cfg.pollutionThresholds : {}),
+      };
+      try {
+        updateSessionPollutionState({
+          conversationId,
+          turnStartStepIndex: resolvedLedger.turnStartStepIndex ?? 0,
+          inputTokens: tokens.inputTokens,
+          failedExecutionsInTurn,
+          maxSingleFileEdits: resolvedLedger.maxSingleFileEdits ?? 0,
+          thresholds,
+          dataDir,
+        });
+      } catch {
+        // Lock timeout must not block realtime thrashing detection.
+      }
+    }
+
+    if (
+      autonomyMode !== "smart" ||
+      resolvedLedger.turnAutoHandoffTriggered ||
+      resolvedLedger.turnWorkerCompleted
+    ) {
+      return null;
+    }
+
+    const autonomyThresholds = resolveAutonomyThresholds(dataDir, cfg);
+    const thrashResult = evaluateThrashing({
+      turnVerifyFailures,
+      turnConsecutiveVerifyFailures,
+      maxSameFileEdits: resolvedLedger.maxSingleFileEdits ?? 0,
+      mostEditedFile: resolvedLedger.mostEditedFile ?? "",
+      inputTokens: tokens.inputTokens,
+      thresholds: autonomyThresholds,
+    });
+    if (!thrashResult.thrashing) {
+      return null;
+    }
+
+    const effectiveCid = resolveEffectiveConversationKey(conversationId, cwd);
+    const turnKey = `${effectiveCid}:${resolvedLedger.turnStartStepIndex}`;
+    const claimed = claimAutonomyTurnFlag({
+      conversationId: effectiveCid,
+      flagName: "autoHandoffTurns",
+      turnKey,
+      dataDir,
+    });
+    if (claimed !== true) {
+      return null;
+    }
+
+    appendAuditRecord(
+      {
+        ts: new Date().toISOString(),
+        event: "autonomy_event",
+        eventType: "autonomy_event",
+        kind: "auto_handoff",
+        conversationId,
+        turnStartStepIndex: resolvedLedger.turnStartStepIndex,
+        reasons: thrashResult.reasons,
+        turnVerifyFailures: thrashResult.summary.turnVerifyFailures,
+        maxSameFileEdits: thrashResult.summary.maxSameFileEdits,
+        inputTokens: thrashResult.summary.inputTokens,
+      },
+      dataDir,
+    );
+    return buildAutoHandoffSystemMessage({
+      reasons: thrashResult.reasons,
+      turnVerifyFailures: thrashResult.summary.turnVerifyFailures,
+      maxSameFileEdits: thrashResult.summary.maxSameFileEdits,
+      mostEditedFile: thrashResult.summary.mostEditedFile,
+      inputTokens: thrashResult.summary.inputTokens,
+    });
+  } catch {
+    return null;
+  }
+}
+
 function evaluateAndLogPostInvocation(context, decision, options = {}) {
   let autoHandoffMessage = null;
   let canaryMessage = null;
@@ -155,49 +279,14 @@ function evaluateAndLogPostInvocation(context, decision, options = {}) {
       !ledger.turnAutoHandoffTriggered &&
       !ledger.turnWorkerCompleted
     ) {
-      const autonomyThresholds = resolveAutonomyThresholds(dataDir, cfg);
-      const thrashResult = evaluateThrashing({
-        turnVerifyFailures: ledger.turnVerifyFailures ?? 0,
-        turnConsecutiveVerifyFailures: ledger.turnConsecutiveVerifyFailures ?? 0,
-        maxSameFileEdits: ledger.maxSingleFileEdits ?? 0,
-        mostEditedFile: ledger.mostEditedFile ?? "",
-        inputTokens: tokens.inputTokens,
-        thresholds: autonomyThresholds,
+      autoHandoffMessage = checkRealtimeThrashing({
+        conversationId,
+        cwd,
+        transcriptPath,
+        dataDir,
+        governanceConfig: cfg,
+        ledger,
       });
-      if (thrashResult.thrashing) {
-        const effectiveCid = resolveEffectiveConversationKey(conversationId, cwd);
-        const turnKey = `${effectiveCid}:${ledger.turnStartStepIndex}`;
-        const claimed = claimAutonomyTurnFlag({
-          conversationId: effectiveCid,
-          flagName: "autoHandoffTurns",
-          turnKey,
-          dataDir,
-        });
-        if (claimed === true) {
-          appendAuditRecord(
-            {
-              ts: new Date().toISOString(),
-              event: "autonomy_event",
-              eventType: "autonomy_event",
-              kind: "auto_handoff",
-              conversationId,
-              turnStartStepIndex: ledger.turnStartStepIndex,
-              reasons: thrashResult.reasons,
-              turnVerifyFailures: thrashResult.summary.turnVerifyFailures,
-              maxSameFileEdits: thrashResult.summary.maxSameFileEdits,
-              inputTokens: thrashResult.summary.inputTokens,
-            },
-            dataDir,
-          );
-          autoHandoffMessage = buildAutoHandoffSystemMessage({
-            reasons: thrashResult.reasons,
-            turnVerifyFailures: thrashResult.summary.turnVerifyFailures,
-            maxSameFileEdits: thrashResult.summary.maxSameFileEdits,
-            mostEditedFile: thrashResult.summary.mostEditedFile,
-            inputTokens: thrashResult.summary.inputTokens,
-          });
-        }
-      }
     }
 
     appendAuditRecord(
@@ -237,9 +326,34 @@ export function handlePostInvocation(stdinText, readTextFileOrOptions) {
   const isFn = typeof readTextFileOrOptions === "function";
   const readTextFile = isFn ? readTextFileOrOptions : readTextFileOrOptions?.readTextFile;
   let options = isFn ? {} : (readTextFileOrOptions ?? {});
+  const dataDir = options.dataDir ?? resolvePluginDataDir();
 
-  const shareLedger = !isFn && !readTextFile && !options.ledger;
-  const context = shareLedger ? loadContextWithLedger(stdinText) : loadHookContext(stdinText, "PostInvocation", readTextFile);
+  // Fast O(delta) path for real Agy JSONL transcripts without injected readTextFile.
+  // Claude transcripts stay on the dedicated Claude reader (no double-parse, no TOCTOU).
+  let incremental = null;
+  let context = null;
+  if (!isFn && !readTextFile) {
+    const parsedPayload = parseHookPayload(stdinText, "PostInvocation");
+    const transcriptPath = parsedPayload ? payloadTranscriptPath(parsedPayload) : "";
+    if (parsedPayload && parsedPayload.host !== "claude-code" && transcriptPath) {
+      const rawLastUserInput = parsedPayload.lastUserInput ?? parsedPayload.last_user_input;
+      incremental = decideIncrementalHookAction({
+        transcriptPath,
+        dataDir,
+        ...(typeof rawLastUserInput === "string" ? { lastUserInput: rawLastUserInput } : {}),
+      });
+      if (incremental) {
+        const cwd = typeof parsedPayload.cwd === "string" && parsedPayload.cwd.trim().length > 0 ? parsedPayload.cwd : "";
+        const ledger = options.ledger ?? readTurnLedger(transcriptPath, cwd, "");
+        context = { payload: parsedPayload, transcriptPath, steps: incremental.steps, ledger };
+      }
+    }
+  }
+
+  if (!context) {
+    const shareLedger = !isFn && !readTextFile && !options.ledger;
+    context = shareLedger ? loadContextWithLedger(stdinText) : loadHookContext(stdinText, "PostInvocation", readTextFile);
+  }
   if (context?.ledger) {
     options = { ...options, ledger: context.ledger };
   }
@@ -250,7 +364,7 @@ export function handlePostInvocation(stdinText, readTextFileOrOptions) {
 
   const rawLastUserInput = payload.lastUserInput ?? payload.last_user_input;
   const langOptions = typeof rawLastUserInput === "string" ? { lastUserInput: rawLastUserInput } : {};
-  const decision = decideHookAction(steps, langOptions);
+  const decision = incremental ? incremental.decision : decideHookAction(steps, langOptions);
 
   let advisories = [];
   if (!isFn) {

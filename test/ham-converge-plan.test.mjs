@@ -106,7 +106,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     assert.deepEqual((await f.stored()).rounds.map(r => [r.runId, r.v]), [[record.runId, 4], [record.runId, 4], [next.runId, 0], [next.runId, 0]]);
   });
 
-  test("Tier 3 verifies the current Run without converge: row 1 precedes scope drift, and a published tip can pass", async t => {
+  test("Tier 3 verifies the current Run without converge: row 1/landed precede scope drift, and a landed tip passes", async t => {
     const f = await fixture(t), { runId, graphSpecPath } = await planned(f);
     await compile(f, { runId, graphSpecPath });
     const stray = join(f.workspace, "undeclared.js");
@@ -122,12 +122,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     await update(f, runId, "no-tip", state => { state.status = "completed"; state.acceptedTip = null; });
     await check("RUN_INCOMPLETE");
     await update(f, runId, "done", state => { state.acceptedTip = state.startBase; for (const n of Object.values(state.nodes)) n.status = "accepted"; });
+    await check("NOT_LANDED");
+    const head = await f.git("rev-parse", "HEAD");
+    await transaction(f.root, runId, { type: "Landed", opId: "land-fixture", payload: {} }, state => ({
+      state,
+      response: { mode: "branch", oldHead: head, newHead: head, verifiedTree: head, verified: true, targetRef: `refs/heads/hstack/${runId}` },
+    }));
     await check("SCOPE_DRIFT");
     await rm(stray);
     await writeFile(join(f.workspace, "api.js"), "good\n");
     const receipt = await check("PASS");
     assert.deepEqual(receipt.oracles, []);
-    assert.deepEqual(receipt.run, { id: runId, status: "completed", accepted: await f.git("rev-parse", "HEAD"), landed: null, mode: null, units: { accepted: 4 }, rounds: 0 });
+    assert.deepEqual(receipt.run, { id: runId, status: "completed", accepted: head, landed: head, mode: "branch", units: { accepted: 4 }, rounds: 0 });
   });
 
   test("a previously pinned turn cannot switch to a Tier 3 run receipt", async t => {

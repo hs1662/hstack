@@ -1985,6 +1985,9 @@ function buildRuleLine(rule, details, copy) {
   if (rule === "R10_RECEIPT" && details.receiptVerdict === "RUN_INCOMPLETE") {
     return "그래프 Run이 완료되지 않았거나 승인된 커밋이 없습니다(RUN_INCOMPLETE). 이 턴의 Run 상태를 확인하세요.";
   }
+  if (rule === "R10_RECEIPT" && details.receiptVerdict === "NOT_LANDED") {
+    return "그래프 Run이 완료되었지만 아직 착륙(land)되지 않았습니다(NOT_LANDED). 결과를 착륙한 뒤 다시 완료 검증을 호출하세요.";
+  }
   if (rule === "R10_RECEIPT") return builder(details.receiptVerdict);
   if (rule === "R10_RECEIPT_TIER") return builder();
   return "";

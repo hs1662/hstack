@@ -98,8 +98,27 @@ test("O-SE-18: engine holds a real conflict without adopting its tree or running
   assert.equal(await f.git("rev-parse", ref), first.acceptedTip);
   assert.equal(existsSync(mark), false);
   assert.equal(b.baseSha, c.baseSha);
+  assert.equal(s.nodes.C.attempt.worktree.phase, "released", "held_conflict worker worktree must auto-release");
+  assert.equal(existsSync(c.worktreePath), false, "held_conflict worker worktree directory must be removed");
   await f.git("merge-tree", "--write-tree", `--merge-base=${c.baseSha}`, first.acceptedTip, s.nodes.C.attempt.sealedCommit);
   assert.equal(existsSync(mark), true, "plain Git invoked the configured driver");
+});
+
+test("held_conflict auto-releases its worktree slot so repair can claim under maxOpenWorktrees=1", async t => {
+  const nodes = ["B", "C"].map(id => writer(id, { writeScope: ["file"], gateArgv: ["true"] }));
+  const f = await fixture(t, nodes, { file: "base\n" });
+  const b = await f.seal("B", "file", "from-B\n");
+  const c = await f.seal("C", "file", "from-C\n");
+  assert.equal((await f.integrate("first")).status, "accepted");
+  assert.equal((await f.integrate("second")).status, "held_conflict");
+  const s = await f.call("status");
+  const openWorkers = Object.values(s.worktrees).filter(w => w.phase !== "released");
+  assert.deepEqual(openWorkers, []);
+  assert.equal(existsSync(b.worktreePath), false);
+  assert.equal(existsSync(c.worktreePath), false);
+  const repaired = await f.call("inject-repair", { node: "C", expectedRev: s.graphRev, opId: "repair-c", patch: { prompt: "resolve conflict" } });
+  const claimed = await f.call("claim", { node: repaired.nodeId, expectedRev: repaired.graphRev, opId: "claim-repair-c" });
+  assert.ok(claimed.worktreePath);
 });
 
 test("O-SE-12: changed info/exclude holds a sealed node before building a candidate", async t => {

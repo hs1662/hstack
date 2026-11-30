@@ -6,7 +6,7 @@ import { recordShellExecEnd, recordShellExecStart, resolveEffectiveConversationK
 import { isDirectExecution, parseHookPayload, resolvePluginDataDir, runHookCli, withTranscriptHost } from "../hook-io.mjs";
 import { formatHookResponse, normalizeHookEvent, resolveHostPaths } from "../host/host-adapter.mjs";
 import { claudeDeny } from "../host/hook-response.mjs";
-import { handlePostInvocation } from "../post-invocation.mjs";
+import { checkRealtimeThrashing, handlePostInvocation } from "../post-invocation.mjs";
 import { recordHamOracleEnd, recordShellTreeEnd } from "../post-tool-use.mjs";
 import { handlePreToolGate } from "../pre-tool-gate.mjs";
 import { handlePreInvocation } from "../prompt-router.mjs";
@@ -47,23 +47,47 @@ function evaluate(event) {
     case "PostToolUse":
     case "PostToolUseFailure": {
       if (event.toolCall && EXEC_TOOL_NAMES.has(event.toolCall.name) && event.cwd) {
+        const dataDir = resolvePluginDataDir();
         // Exec bookkeeping runs before the tree measurements, so a slow measurement cannot time the hook out ahead of it.
         recordShellExecEnd({
           conversationId: resolveEffectiveConversationKey(event.conversationId ?? "", event.cwd),
           cwd: event.cwd,
-          dataDir: resolvePluginDataDir(),
+          dataDir,
         });
         const response = event.raw.tool_response;
         // Ctrl+B fires PostToolUse while the command still runs, so neither its result nor the tree at this moment is final.
         const backgrounded = Boolean(response?.backgroundTaskId || response?.backgroundedByUser);
+        const failed =
+          event.hookEventName === "PostToolUseFailure" ||
+          response?.interrupted === true ||
+          (Number.isInteger(response?.exitCode) && response.exitCode !== 0);
         // Claude reports a failed shell call as PostToolUseFailure; an interrupted call is not a pass either.
         recordHamOracleEnd({
           conversationId: event.conversationId ?? "", cwd: event.cwd, toolUseId: event.raw.tool_use_id ?? "",
-          ok: event.hookEventName === "PostToolUse" && response?.interrupted !== true && !backgrounded,
-          dataDir: resolvePluginDataDir(),
+          ok: !failed && !backgrounded,
+          dataDir,
         });
         recordShellTreeEnd({ conversationId: event.conversationId ?? "", cwd: event.cwd, toolUseId: event.raw.tool_use_id ?? "",
-          unmeasurable: backgrounded, dataDir: resolvePluginDataDir() });
+          unmeasurable: backgrounded, dataDir });
+        if (failed && !backgrounded && event.transcriptPath) {
+          const command = typeof event.toolCall.args?.CommandLine === "string"
+            ? event.toolCall.args.CommandLine
+            : typeof event.toolCall.args?.command === "string"
+              ? event.toolCall.args.command
+              : "";
+          const advisory = checkRealtimeThrashing({
+            conversationId: event.conversationId ?? "",
+            cwd: event.cwd,
+            transcriptPath: event.transcriptPath,
+            dataDir,
+            toolUseId: event.raw.tool_use_id ?? "",
+            failedCommand: command,
+            failedExecution: true,
+          });
+          if (advisory) {
+            return { injectSteps: [{ systemMessage: { systemMessage: advisory } }] };
+          }
+        }
       }
       return {};
     }

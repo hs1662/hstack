@@ -15,7 +15,7 @@ import { attemptKey, freeBytes, inboxPath, listWorktrees, lockReason, nodeKey, p
 const notReady = message => graphError("ERR_NOT_READY", message);
 const tampered = "ERR_REPO_CONFIG_TAMPERED";
 const diverged = "ERR_INTEGRATION_DIVERGED";
-const heldForIntegration = new Set(["sealed", "integrating", "held_conflict", "held_integration"]);
+const heldForIntegration = new Set(["sealed", "integrating", "held_integration"]);
 const current = (node, record) => node?.attempt?.epoch === record.epoch && node.highestIssuedEpoch === record.epoch;
 const recordFor = (s, token) => Object.values(s.worktrees).find(w => w.instructionPath === token);
 const changedConfig = async s => await repoConfigDigest(s.workspace) !== s.repoConfigDigest;

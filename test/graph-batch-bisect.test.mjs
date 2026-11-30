@@ -99,6 +99,7 @@ test("O-B-3: each half green and both red is an interaction held for repair, and
   assert.equal(receipt.unresolved, undefined);
   assert.deepEqual(Object.values(s.candidates).map(c => c.state).sort(), ["discarded", "discarded", "discarded", "red"]);
   assert.equal(s.acceptedTip, null);
+  assert.deepEqual(Object.values(s.worktrees).filter(w => w.phase !== "released"), [], "interaction held_conflict must release all worker worktrees");
   const repaired = await f.call("inject-repair", { node: "A", expectedRev: s.graphRev, opId: "repair-a", patch: { prompt: "make A and B agree" } });
   assert.equal(repaired.nodeId, "A::repair::e1");
 });

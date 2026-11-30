@@ -1,5 +1,5 @@
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { normalizeClaudeTool } from "./tools.mjs";
 
@@ -35,6 +35,17 @@ export function detectHost(env = process.env, payload = {}) {
 export { formatHookResponse } from "./hook-response.mjs";
 
 const firstPath = (...values) => values.find(v => typeof v === "string" && v.trim())?.trim();
+export function resolveClaudeConfigDir(env = process.env) {
+  const configured = firstPath(env?.CLAUDE_CONFIG_DIR);
+  if (configured) {
+    if (!isAbsolute(configured)) throw new Error("CLAUDE_CONFIG_DIR는 절대 경로여야 합니다.");
+    return resolve(configured);
+  }
+  const home = firstPath(env?.HOME);
+  if (!home || !isAbsolute(home)) throw new Error("HOME이 없어 Claude 설정 위치를 확인하지 못했습니다.");
+  return join(home, ".claude");
+}
+
 export function resolveHostPaths(host = detectHost(), env = process.env) {
   const isClaude = host === "claude-code";
   return {

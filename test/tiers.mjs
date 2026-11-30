@@ -18,6 +18,7 @@ export const FAST_FORBIDDEN = ["spawnSync", "SIGKILL", "withCpuLock", "timeUnder
 
 export const FAST = [
   "canary-hook.test.mjs",
+  "claude-post-tool-thrashing.test.mjs",
   "claude-transcript.test.mjs",
   "doctor.test.mjs",
   "governance-autonomy.test.mjs",
@@ -54,10 +55,12 @@ export const FAST = [
   "ham-tier.test.mjs",
   "host-mcp-session.test.mjs",
   "setup.test.mjs",
+  "shell-tree-attribution.test.mjs",
   "shell-tree-concurrent.test.mjs",
   "shell-tree-gate.test.mjs",
   "tiers.test.mjs",
   "ui-extractor.test.mjs",
+  "v1-phase1-cursor.test.mjs",
 ];
 
 export const FAULT = [

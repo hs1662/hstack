@@ -364,6 +364,7 @@ const RECEIPT_REASONS = {
   NO_BASELINE: "green 오라클이 첫 수정 전에 통과한 기록이 없습니다.",
   SCOPE_DRIFT: "계획한 쓰기 범위와 오라클 범위 밖의 파일이 바뀌었습니다.",
   NO_ORACLE: "코드 파일이 바뀌었지만 계획에 오라클이 없습니다.",
+  NOT_LANDED: "그래프 Run이 승인되었지만 아직 착륙(land)되지 않았습니다. graph land로 결과를 착륙한 뒤 다시 완료 검증을 호출하세요.",
 };
 
 const NEUTRAL_RULE_MESSAGES = {

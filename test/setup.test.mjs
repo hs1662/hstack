@@ -166,3 +166,42 @@ test("E10 setup CLI rejects unknown commands and flags with usage code 2", async
   assert.deepEqual(f.calls, []);
   assert.equal(existsSync(f.ledger), false);
 });
+
+test("CLAUDE_CONFIG_DIR directs setup and uninstall to the custom settings directory", async () => {
+  const f = fixture('{"keep":1}\n');
+  const customDir = join(f.options.env.HOME, "custom-claude");
+  const customSettings = join(customDir, "settings.json");
+  mkdirSync(customDir, { recursive: true });
+  writeFileSync(customSettings, '{"z":1}\n');
+  f.options.env.CLAUDE_CONFIG_DIR = customDir;
+  await f.run(["setup"]);
+  assert.equal(read(customSettings)[key], true);
+  assert.deepEqual(read(f.settings), { keep: 1 });
+  assert.equal(f.step().file, customSettings);
+  await f.run(["uninstall"]);
+  assert.deepEqual(read(customSettings), { z: 1 });
+  assert.deepEqual(read(f.settings), { keep: 1 });
+});
+
+test("relative CLAUDE_CONFIG_DIR fails without mutating settings or ledger", async () => {
+  const f = fixture();
+  f.options.env.CLAUDE_CONFIG_DIR = "relative/claude";
+  const before = readFileSync(f.settings);
+  const res = await f.run(["setup"], 1);
+  assert.match(res.error, /CLAUDE_CONFIG_DIR/);
+  assert.deepEqual(readFileSync(f.settings), before);
+  assert.equal(existsSync(f.ledger), false);
+});
+
+test("uninstall accepts a legacy ~/.claude/settings.json ledger even when CLAUDE_CONFIG_DIR is set later", async () => {
+  const f = fixture('{"a":1}\n');
+  await f.run(["setup"]);
+  assert.equal(read(f.settings)[key], true);
+  const customDir = join(f.options.env.HOME, "later-claude");
+  mkdirSync(customDir, { recursive: true });
+  writeFileSync(join(customDir, "settings.json"), '{"other":true}\n');
+  f.options.env.CLAUDE_CONFIG_DIR = customDir;
+  await f.run(["uninstall"]);
+  assert.deepEqual(read(f.settings), { a: 1 });
+  assert.deepEqual(read(join(customDir, "settings.json")), { other: true });
+});

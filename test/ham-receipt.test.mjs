@@ -67,6 +67,15 @@ test("a plan without oracles cannot certify a code change", () => {
   assert.equal(judge([write()], { plan, changed: ["README.md"] }).verdict, "SCOPE_DRIFT");
 });
 
+test("Tier 3 run receipt requires both completed accepted tip and a landed head", () => {
+  const plan = planOf(3);
+  const baseRun = { id: "ham-1", status: "completed", accepted: "a".repeat(40), landed: "a".repeat(40), mode: "branch", units: { accepted: 1 }, rounds: 1 };
+  assert.equal(judgeReceipt({ plan, runs: [], changed: ["src/api.mjs"], digests: {}, tree: "T", run: { ...baseRun, status: "held" } }).verdict, "RUN_INCOMPLETE");
+  assert.equal(judgeReceipt({ plan, runs: [], changed: ["src/api.mjs"], digests: {}, tree: "T", run: { ...baseRun, accepted: null } }).verdict, "RUN_INCOMPLETE");
+  assert.equal(judgeReceipt({ plan, runs: [], changed: ["src/api.mjs"], digests: {}, tree: "T", run: { ...baseRun, landed: null, mode: null } }).verdict, "NOT_LANDED");
+  assert.equal(judgeReceipt({ plan, runs: [], changed: ["src/api.mjs"], digests: {}, tree: "T", run: baseRun }).verdict, "PASS");
+});
+
 // End to end through a real repository, the hooks, and the server handler.
 function repo(t) {
   const root = mkdtempSync(join(tmpdir(), "hstack-receipt-"));

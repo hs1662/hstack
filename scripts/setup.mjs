@@ -4,7 +4,7 @@ import * as fs from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDirectExecution, resolvePluginDataDir } from "./hook-io.mjs";
-import { detectHost, resolveHostPaths } from "./host/host-adapter.mjs";
+import { detectHost, resolveClaudeConfigDir, resolveHostPaths } from "./host/host-adapter.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const KEY = "showThinkingSummaries", MARKET = "hstack-local", REF = `hstack@${MARKET}`;
@@ -399,7 +399,9 @@ function paths(env, dataDir, checkout) {
   const explicit = env.PLUGIN_DATA || env.CLAUDE_PLUGIN_DATA || env.HSTACK_DATA_DIR;
   const data = dataDir ?? (env === process.env ? resolvePluginDataDir() : explicit ? hostPaths.dataDir : join(env.TMPDIR || join(env.HOME,".cache"), "hstack-data"));
   if (!isAbsolute(state) || !isAbsolute(data)) fail("상태 및 데이터 디렉터리는 절대 경로여야 합니다.");
-  return { checkout: resolve(checkout), settings: join(env.HOME, ".claude/settings.json"), ledger: join(state, "hstack/install.json"), dataDir: resolve(data) };
+  const defaultSettings = join(env.HOME, ".claude/settings.json");
+  const settings = join(resolveClaudeConfigDir(env), "settings.json");
+  return { checkout: resolve(checkout), settings, defaultSettings, ledger: join(state, "hstack/install.json"), dataDir: resolve(data) };
 }
 
 export async function main(argv, { env = process.env, exec, stdout = process.stdout, stderr = process.stderr, checkout = ROOT, dataDir, runDoctor, formatDoctor } = {}) {
@@ -420,7 +422,15 @@ export async function main(argv, { env = process.env, exec, stdout = process.std
     if (command === "doctor") code = await doctor(c);
     else {
       // Parse BOTH documents before the first CLI call, backup or ledger write.
-      const record = await document(c.ledger); await setting(c.settings);
+      const record = await document(c.ledger);
+      if (command === "uninstall" && record?.value) {
+        const recorded = [...(Array.isArray(record.value.steps) ? record.value.steps : []), record.value.pending]
+          .find(s => s?.id === SETTING && typeof s.file === "string");
+        if (recorded && recorded.file === c.defaultSettings && recorded.file !== c.settings) {
+          c.settings = recorded.file;
+        }
+      }
+      await setting(c.settings);
       if (!record && command === "uninstall") { note(c, "ledger", "skipped", "원장 없음: 변경하지 않음"); code = 0; }
       else { journal(c, record?.value); code = command === "setup" ? await setup(c) : await uninstall(c); }
     }
