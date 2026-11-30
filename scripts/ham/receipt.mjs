@@ -8,7 +8,8 @@ import { compileGraph, covers } from "../graph/admission.mjs";
 import { canonical } from "../graph/fingerprint.mjs";
 import { directory, optionalFile } from "../graph/gc.mjs";
 import { readState } from "../graph/wal-store.mjs";
-import { isExemptDocOrAssetPath } from "../governance/constants.mjs";
+import { CROSS_AUDIT_KEY, isExemptDocOrAssetPath } from "../governance/constants.mjs";
+import { readRegularFileBounded } from "../governance/fact-ledger.mjs";
 import { readPlan, readRuns, safeSegment } from "./runs.mjs";
 import { oracleKey, toGraphSpec } from "./tier.mjs";
 
@@ -56,7 +57,8 @@ const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 
 // The tree as it is on disk, untracked ignored files excluded, without touching the user's index or refs.
 // keepObjects false hashes into a scratch object store, for callers that compare OIDs and never read the tree back.
-export function treeOid(root, { keepObjects = true, timeoutMs = 20_000 } = {}) {
+// onEntries receives the NUL-separated `mode oid stage<TAB>path` listing the nested-repository check reads anyway.
+export function treeOid(root, { keepObjects = true, timeoutMs = 20_000, onEntries = null } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "hstack-tree-"));
   try {
     // An index that starts empty has no stat cache and no assume-unchanged or skip-worktree flag to hide content behind.
@@ -74,8 +76,11 @@ export function treeOid(root, { keepObjects = true, timeoutMs = 20_000 } = {}) {
     // update-index takes each name literally and skips a deleted one, where add -f reads globs and aborts on a missing path.
     if (trackedIgnored) git(root, ["update-index", "--add", "--remove", "-z", "--stdin"], env, timeoutMs, trackedIgnored);
     // Git records a submodule or nested repository as its HEAD commit only, so this tree cannot vouch for the files inside it.
-    if (/^160000 /m.test(git(root, ["ls-files", "-s"], env, timeoutMs))) throw new Error("work tree holds a nested repository the tree cannot measure");
-    return git(root, ["write-tree"], env, timeoutMs).trim();
+    const entries = git(root, ["ls-files", "-s", "-z"], env, timeoutMs);
+    if (/(?:^|\0)160000 /.test(entries)) throw new Error("work tree holds a nested repository the tree cannot measure");
+    const tree = git(root, ["write-tree"], env, timeoutMs).trim();
+    onEntries?.(entries);
+    return tree;
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -162,6 +167,34 @@ export function judgeReceipt({ plan, runs, changed, digests, tree, run = null })
   };
 }
 
+// Only a completed, hook-measured invocation unlocks the per-plan result file.
+function measuredAudit(dataDir, planId, runs, tree) {
+  const starts = new Set();
+  let end;
+  for (const r of runs) {
+    if (r.kind === "oracle_start" && Array.isArray(r.oracleKeys) && r.oracleKeys.includes(CROSS_AUDIT_KEY)) starts.add(r.line);
+    if (r.kind === "oracle_end" && starts.has(r.startLine)) { end = r; break; }
+  }
+  if (!end) return {};
+  const fallback = (code = "no_verdict") => ({ audit: { mode: "same-host", crossAttempt: `error:${code}` } });
+  if (safeSegment(planId) !== planId) return fallback();
+  // A 64 KiB body can expand sixfold when JSON-escaped.
+  const limit = 400 * 1024;
+  const file = readRegularFileBounded(join(dataDir, "ham", "audits", `${planId}.json`), { maxBytes: limit, maxLineChars: limit });
+  if (!file.ok) return fallback();
+  let result;
+  try { result = JSON.parse(file.text); } catch { return fallback(); }
+  if (result?.planId !== planId || typeof result.tree !== "string" || !result.tree) return fallback();
+  const passed = result.status === "pass";
+  if (end.ok !== passed) return fallback();
+  if (result.status === "error") return fallback(["no_binary", "not_logged_in", "timeout", "mutated"].includes(result.code) ? result.code : "no_verdict");
+  if (!["pass", "reject"].includes(result.status) || !["agy", "claude"].includes(result.auditor)) return fallback();
+  const audit = { mode: "cross", auditor: result.auditor, verdict: passed ? "PASS" : "REJECT" };
+  if (result.tree !== tree || (passed && end.tree !== tree)) audit.stale = true;
+  // A retry cannot refresh the single result for the turn. Use the earliest possible launch.
+  return { auditStartLine: starts.values().next().value, audit };
+}
+
 export function sealReceipt(receipt) {
   const body = { ...receipt, issuedAt: new Date().toISOString() };
   return { ...body, digest: sha256(canonical(body)) };
@@ -197,7 +230,7 @@ export function computeTurnReceipt({ dataDir, conversationKey, turn }) {
     const digests = run ? {} : Object.fromEntries(plan.quark.units.filter((u) => u.gateArgv)
       .map((u) => [oracleKey(u), oracleDigest(plan.root, tree, u.gateArgv, u.oracleScope)]));
     const receipt = sealReceipt({ ...judgeReceipt({ plan, runs, changed: changedPaths(plan.root, plan.baseTree, tree), digests, tree, run }),
-      base: { head: plan.head, tree: plan.baseTree }, tree });
+      ...measuredAudit(dataDir, plan.planId, runs, tree), base: { head: plan.head, tree: plan.baseTree }, tree });
     const dir = join(dataDir, "receipts", safeSegment(conversationKey));
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, `${receipt.digest}.json`), `${JSON.stringify(receipt, null, 2)}\n`, { flag: "w" });

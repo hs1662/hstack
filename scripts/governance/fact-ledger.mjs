@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { readClaudeTranscript } from "../host/claude-transcript.mjs";
+import { normalizeClaudeTool } from "../host/tools.mjs";
 import {
   extractLinePrefixType,
   findLastLine,
@@ -2884,6 +2885,8 @@ function createEmptyLedger(transcriptAvailable = false) {
     turnAutoChallengeTriggered: false,
     turnAutoHandoffTriggered: false,
     turnWorkerDispatched: false,
+    // Any subagent call of the turn, whatever its type: its own tool calls are in no line of the main transcript.
+    turnSubagentDispatched: false,
     turnWorkerCompleted: false,
     turnWorkerConversationIds: [],
     latestTokens: { inputTokens: null, cacheReadTokens: null, outputTokens: null },
@@ -2983,6 +2986,7 @@ function scanTranscriptToLedger(filePath, cwd, gitRoot, onUserInput = null, turn
     ledger.turnAutoChallengeTriggered = false;
     ledger.turnAutoHandoffTriggered = false;
     ledger.turnWorkerDispatched = false;
+    ledger.turnSubagentDispatched = false;
     ledger.turnWorkerCompleted = false;
     ledger.turnWorkerConversationIds = [];
     ledger.gateBlockedThisTurn = false;
@@ -3161,6 +3165,7 @@ function scanTranscriptToLedger(filePath, cwd, gitRoot, onUserInput = null, turn
             ledger.turnUserVotes.push(entry);
             queue(call, { kind: "user_vote", entry });
           } else if (name === SUBAGENT_TOOL_NAME) {
+            ledger.turnSubagentDispatched = true;
             const typeNames = extractSubagentTypeNames(call);
             const subPrompts = extractSubagentPrompts(call);
             const auditEntries = [];
@@ -3512,6 +3517,8 @@ function scanFirstLedgerCandidate(transcriptPath, cwd, gitRoot, onUserInput, par
         const claude = readClaudeTranscript(candidatePath);
         if (claude) {
           const ledger = scanTranscriptToLedger(candidatePath, cwd, gitRoot, onUserInput, null, claude);
+          // Where the rows of this transcript are, for readUnrecordedToolSpans: only Claude Code stamps them with a time.
+          if (ledger) ledger.transcriptFile = candidatePath;
           return { ledger, candidatePath, claude };
         }
         const partial = statSync(candidatePath).size > partialMinBytes ? scanTurnFromTail(candidatePath, cwd, gitRoot, onUserInput) : undefined;
@@ -3550,6 +3557,62 @@ function getClaudeSessionRole(claude) {
   if (!claude.available) return "unknown";
   const role = detectSessionRoleFromHeaderSteps(claude.events);
   return claude.sidechain && role === "main" ? "unknown" : role;
+}
+
+const TOOL_SPAN_FILE_MAX_BYTES = 64 * 1024 * 1024;
+const TOOL_BLOCK_NEEDLES = [Buffer.from("tool_use"), Buffer.from("tool_result")];
+// Host tools that only read, by the list this plugin already gives its read-only auditor (Read, Glob, Grep).
+const READ_ONLY_HOST_TOOLS = new Set(["Glob", "Grep"]);
+
+// Tool calls of a Claude Code transcript that neither leave a hook line nor are known unable to write the tree:
+// another server's MCP tool, a host tool this plugin has no name for. Shell and write tools have their lines, a
+// subagent's calls are read from the records, and reads, the host's own prompts and lists, and this plugin's gate
+// tools write nothing here. Each call comes back with the time the host stamped on its row and on its result's row,
+// which bracket the call on the clock the hook lines use; a call without a result has no end.
+// A row without a readable time gives no span: what cannot be timed is not guessed at.
+// sinceMs: calls that ended before it are left out, and so is one that began before it and never got a result.
+export function readUnrecordedToolSpans(transcriptPath, sinceMs = 0) {
+  let data;
+  try {
+    if (typeof transcriptPath !== "string" || transcriptPath.length === 0 || statSync(transcriptPath).size > TOOL_SPAN_FILE_MAX_BYTES) {
+      return [];
+    }
+    data = readFileSync(transcriptPath);
+  } catch {
+    return [];
+  }
+  const open = new Map();
+  const spans = [];
+  for (let start = 0; start < data.length; ) {
+    const newline = data.indexOf(10, start);
+    const line = data.subarray(start, newline === -1 ? data.length : newline);
+    start += line.length + 1;
+    if (!TOOL_BLOCK_NEEDLES.some((needle) => line.includes(needle))) {
+      continue;
+    }
+    let row;
+    try {
+      row = JSON.parse(line.toString("utf8"));
+    } catch {
+      continue;
+    }
+    if (!row || row.isSidechain === true || !Array.isArray(row.message?.content)) {
+      continue;
+    }
+    const at = Date.parse(row.timestamp);
+    for (const block of row.message.content) {
+      if (row.type === "assistant" && block?.type === "tool_use" && typeof block.id === "string" && typeof block.name === "string") {
+        if (!Number.isNaN(at) && !normalizeClaudeTool(block.name, null) && !READ_ONLY_HOST_TOOLS.has(block.name)) {
+          open.set(block.id, { name: block.name, startMs: at, endMs: Infinity });
+        }
+      } else if (row.type === "user" && block?.type === "tool_result" && open.has(block.tool_use_id)) {
+        spans.push({ ...open.get(block.tool_use_id), endMs: Number.isNaN(at) ? Infinity : at });
+        open.delete(block.tool_use_id);
+      }
+    }
+  }
+  spans.push(...open.values());
+  return spans.filter((span) => (span.endMs === Infinity ? span.startMs >= sinceMs : span.endMs >= sinceMs));
 }
 
 // The session role alone, from the header window: O(header) on any transcript size.

@@ -43,6 +43,7 @@ export const FAST = [
   "graph-worktree.test.mjs",
   "ham-converge-plan.test.mjs",
   "ham-converge.test.mjs",
+  "ham-cross-audit.test.mjs",
   "ham-detect.test.mjs",
   "ham-graph-repair.test.mjs",
   "ham-plan.test.mjs",
@@ -53,6 +54,7 @@ export const FAST = [
   "ham-tier.test.mjs",
   "host-mcp-session.test.mjs",
   "setup.test.mjs",
+  "shell-tree-concurrent.test.mjs",
   "shell-tree-gate.test.mjs",
   "tiers.test.mjs",
   "ui-extractor.test.mjs",
@@ -66,6 +68,7 @@ export const FAULT = [
   "graph-state.test.mjs",
   "graph-wal.test.mjs",
   "graph-worktree-crash.test.mjs",
+  "ham-cross-audit-fault.test.mjs",
   "setup.test.mjs",
 ];
 

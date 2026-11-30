@@ -2,17 +2,39 @@
 
 [English](README.md)
 
-`hstack` (v0.5.1)는 외부 npm 의존성이 없는 순수 Node.js 18+ ESM 기반 거버넌스 플러그인으로, Antigravity CLI(`agy`)와 Claude Code를 함께 지원합니다. 하나의 플러그인 안에 한국어 모국어 사고·UI·응답 가드, 표결 우회 차단을 포함한 결정론적 증거 기반 완료 게이트, 위험도 기반 읽기 전용 독립 감사관, 팩트 증류 핸드오프, 명령어 없는 완전 자율 거버넌스(`smart` 모드), 그리고 무데몬 로컬 POSIX 그래프 워크플로(`hstack:graph` v2.0)를 통합합니다. 호스트별 로드 방식은 [이중 호스트 지원](#이중-호스트-지원)을 보세요.
+`hstack` (v0.6.0)는 외부 npm 의존성이 없는 순수 Node.js 18+ ESM 기반 거버넌스 플러그인으로, Antigravity CLI(`agy`)와 Claude Code를 함께 지원합니다. 하나의 플러그인 안에 한국어 모국어 사고·UI·응답 가드, 표결 우회 차단을 포함한 결정론적 증거 기반 완료 게이트, 위험도 기반 읽기 전용 독립 감사관, 팩트 증류 핸드오프, 명령어 없는 완전 자율 거버넌스(`smart` 모드), 그리고 무데몬 로컬 POSIX 그래프 워크플로(`hstack:graph` v2.0)를 통합합니다. 호스트별 로드 방식은 [이중 호스트 지원](#이중-호스트-지원)을 보세요.
+
+## ham-mode
+
+코드를 바꾸는 요청에 `/ham-mode`를 쓰면 `ham_plan`이 티어를 정합니다. 반환된 검증 명령을 저장소 루트에서 그대로 전경 실행하세요. `verify_completion`은 현재 턴의 계획을 직접 찾습니다. 읽기 전용 질문이나 문서만 바꾸는 작업에는 계획이 필요 없습니다.
+
+## 설치와 점검
+
+체크아웃에서 `node scripts/setup.mjs setup --dry-run`으로 바뀔 항목을 먼저 확인한 뒤 `node scripts/setup.mjs setup`을 실행하세요. `uninstall`은 설치 원장을 보고 되돌리되 설치 후 사용자가 바꾼 값은 보존합니다. 플러그인 데이터는 `--purge`를 지정한 경우에만 삭제합니다.
+
+| `node scripts/setup.mjs` 하위 명령 | 허용 플래그 |
+| --- | --- |
+| `setup` | `--dry-run`, `--json`, `--strict` |
+| `doctor` | `--dry-run`, `--json`, `--strict`, `--live` |
+| `uninstall` | `--dry-run`, `--json`, `--purge` |
+
+로컬 점검은 `node scripts/setup.mjs doctor`로 실행합니다. Claude와 Agy 프롬프트 도달 탐침(D3·D4)은 **`--live`에서만** 실행하며, 호스트 CLI를 호출해 구독 사용량이 발생할 수 있습니다. `--strict`에서는 판정 불가(`unknown`)도 실패입니다.
+
+## 선택적 교차 감사
+
+기본값은 꺼짐입니다. **반대편 호스트 구독**으로 독립 감사를 받으려면 플러그인 데이터 디렉터리의 `config.json`에 `"crossAudit": "auto"`를 지정하세요. 감사관을 명시하려면 `"agy"` 또는 `"claude"`를 씁니다. 환경 변수로 켤 수 없습니다. `crossAuditTimeoutMs`의 기본값은 `180000`이고 상한은 `600000`입니다.
+
+관측 티어가 2 이상인 계획에서 저장소 루트를 작업 디렉터리로 두고 `node "$PLUGIN_ROOT/scripts/ham/cross-audit.mjs"`를 인자 없이 한 번 실행하세요. Claude Code에서는 `${CLAUDE_PLUGIN_ROOT}`를 씁니다. 결과 파일만으로는 실행 증거가 되지 않습니다. 교차 감사관에게서 판정을 얻지 못하면 같은 호스트의 `hstack-auditor`로 넘어갑니다.
 
 ## 번들 구성요소 (Agy 매니페스트)
 
 | 구성요소 | 개수 | 상세 |
 | --- | :---: | --- |
 | `rules` | `1` | `rules/AGENTS.md` (순수 한국어, ASCII 영문자 0자) |
-| `hooks` | `1` | `hooks.json`의 `hstack-guard` (`PreInvocation`, `PreToolUse`, `PostInvocation`, `Stop`) |
-| `mcpServers` | `1` | `mcp_config.json`의 `gate` (`verify_completion`, `manage_handoff`) |
+| `hooks` | `1` | `hooks.json`의 `hstack-guard` (`PreInvocation`, `PreToolUse`, `PostToolUse`, `PostInvocation`, `Stop`) |
+| `mcpServers` | `1` | `mcp_config.json`의 `gate` (`verify_completion`, `manage_handoff`, `ham_plan`) |
 | `agents` | `3` | `hstack-auditor`, `hstack-worker`, `hstack-challenger` |
-| `skills` | `3` | `hstack-graph` (Claude Code `hstack:hstack-graph`), `hstack-handoff`, `hstack-preflight` |
+| `skills` | `4` | `hstack-graph` (Claude Code `hstack:hstack-graph`), `hstack-handoff`, `hstack-preflight`, `ham-mode` |
 
 ## 3계층 통합 아키텍처
 
@@ -27,7 +49,7 @@
 
 ### Layer 2: 결정론적 증거 기반 완료 게이트
 
-- 즉시 로드 MCP 서버(`mcp_config.json`, `scripts/mcp/server.mjs`, `version: "0.5.1"`)가 `mcp_hstack_gate_verify_completion` (`verify_completion`) 도구를 노출합니다.
+- 즉시 로드 MCP 서버(`mcp_config.json`, `scripts/mcp/server.mjs`, `version: "0.6.0"`)가 `mcp_hstack_gate_verify_completion` (`verify_completion`) 도구를 노출합니다.
 - `PreToolUse` (`scripts/pre-tool-gate.mjs`)가 `^mcp_hstack_.*$` 호출을 가로채 `decision: "auto_approve"`를 반환하고, 한국어 `toolSummary`와 은닉 `_session` 정보(`conversationId`, `transcriptPath`, `cwd`)를 주입합니다.
 - `scripts/governance/fact-ledger.mjs`와 `scripts/governance/decide-gate.mjs`는 보고된 `modified_files`, `inspected_files`, `verification_runs`, `unverified_scope`, `self_assessment`를 트랜스크립트 열람·수정·실행·사전검토·표결 원장과 Git 작업 트리(`git status --porcelain`, `git diff --numstat`)에 결정론적으로 대조합니다. `PreToolUse` `deny`로 거부된 쓰기 호출이나 `ERROR`·`FAILED`로 실패한 쓰기 호출은 `turnWrittenFiles`, `turnCodeWrittenFiles`, `fileEditCounts`에 편입하지 않습니다.
 - `run_command`뿐 아니라 `mcp_agy-fast_fast_run_checks`(검증 실행)와 `mcp_agy-fast_fast_apply_edits`·`mcp_agy-fast_apply_edits`(파일 수정) 같은 외부 MCP 도구도 원장에서 직접 인식합니다.

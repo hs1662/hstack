@@ -60,6 +60,9 @@ export const KOREAN_THINKING_ANCHOR_MESSAGE =
 export const HAM_MODE_MARKER = "[hstack:ham]";
 export const ALLOWED_HAM_MODES = new Set(["auto", "explicit", "off"]);
 export const DEFAULT_HAM_MODE = "auto";
+export const CROSS_AUDIT_KEY = "hstack:cross-audit";
+export const CROSS_AUDIT_COMMANDS = new Set(["$PLUGIN_ROOT", "${PLUGIN_ROOT}", "$CLAUDE_PLUGIN_ROOT", "${CLAUDE_PLUGIN_ROOT}"]
+  .map(root => `node "${root}/scripts/ham/cross-audit.mjs"`));
 export const HAM_EXPLICIT_MESSAGE = `${HAM_MODE_MARKER} 이 사용자 메시지 한 턴에만 적용한다. 파일을 바꾸지 않는 질의·탐색·설계 토론이면 이 안내를 무시하고 평소처럼 답한다. 파일을 바꾸는 작업이면 \`ham-mode\` 스킬을 불러 그 절차대로 작업을 나누고 티어를 정한 뒤 되묻지 않고 실행한다. 사전검토의 재설계 권고와 서킷브레이커 제동은 이 안내보다 우선한다.`;
 export const HAM_NATURAL_MESSAGE = `${HAM_EXPLICIT_MESSAGE} 사용자 문장의 ham이 실행 방식을 가리키지 않으면 이 안내를 무시한다.`;
 export const HAM_NATURAL_USER_MARKDOWN = "hstack: 이 턴에 ham 모드 안내를 넣었습니다.";
@@ -293,6 +296,58 @@ function formatCodeList(items) {
   return items.map((item) => `\`${item}\``).join(", ");
 }
 
+const MIN_SHOWN_PATH_BYTES = 48;
+
+// The two ends of a text that is too long, as many bytes as fit: a path keeps its top directory and its file name.
+function clipMiddle(text, maxBytes) {
+  const chars = Array.from(text);
+  let head = 0;
+  let tail = 0;
+  let used = Buffer.byteLength("…", "utf8");
+  while (head + tail < chars.length) {
+    const fromEnd = tail <= head * 2;
+    const size = Buffer.byteLength(fromEnd ? chars[chars.length - 1 - tail] : chars[head], "utf8");
+    if (used + size > maxBytes) break;
+    used += size;
+    if (fromEnd) tail += 1;
+    else head += 1;
+  }
+  return `${chars.slice(0, head).join("")}…${chars.slice(chars.length - tail).join("")}`;
+}
+
+// Every path when the byte budget holds them all; otherwise whole paths from the front, then how many are left.
+// A first path too long for the budget is cut in its middle instead of dropped, so the list is never a bare count.
+export function formatShortCodeList(items, maxBytes) {
+  const size = (text) => Buffer.byteLength(text, "utf8");
+  const rest = (shown) => (shown < items.length ? ` 외 ${items.length - shown}개` : "");
+  let shown = 0;
+  let used = 0;
+  while (shown < items.length) {
+    const next = used + size(`\`${items[shown]}\``) + (shown > 0 ? 2 : 0);
+    if (next + size(rest(shown + 1)) > maxBytes) break;
+    used = next;
+    shown += 1;
+  }
+  if (shown > 0 || items.length === 0) return `${formatCodeList(items.slice(0, shown))}${rest(shown)}`;
+  return `\`${clipMiddle(items[0], Math.max(MIN_SHOWN_PATH_BYTES, maxBytes - size(`\`\`${rest(1)}`)))}\`${rest(1)}`;
+}
+
+const COMMAND_HEAD_CHARS = 80;
+
+// The start of a command line on one line, for naming the call a change was seen under.
+function formatCommandHead(command) {
+  const chars = Array.from(command.replace(/\s+/g, " ").replace(/`/g, "'").trim());
+  return chars.length > COMMAND_HEAD_CHARS ? `${chars.slice(0, COMMAND_HEAD_CHARS).join("")}…` : chars.join("");
+}
+
+// commands: the command lines the changes were seen under; "" stands for a call whose line the transcript does not hold.
+function formatRunningCommands(commands, unknown) {
+  const known = commands.filter((command) => command.length > 0);
+  if (known.length === 0) return unknown;
+  const more = commands.length - 1;
+  return `\`${formatCommandHead(known[0])}\`${more > 0 ? ` 외 ${more}개` : ""} 명령이`;
+}
+
 function maskedVerificationHint(commands, ending = "다시 실행해 주세요") {
   return commands.length > 0
     ? ` 다음 실행은 파이프나 \`||\`, \`;\` 등 때문에 실패해도 종료 상태가 성공으로 바뀌므로 검증으로 인정하지 않습니다: ${formatCodeList(commands)}. 파이프 없이 다시 실행하거나 \`set -o pipefail && npm test 2>&1 | tail -20\`처럼 앞에 \`set -o pipefail &&\`를 붙여 ${ending}.`
@@ -321,7 +376,7 @@ const NEUTRAL_RULE_MESSAGES = {
       ? `마지막 검증 실행이 실패로 끝났습니다: ${formatCodeList(commands)}`
       : "마지막 검증 실행에서 오류가 확인되었습니다.",
   R4_UNREPORTED_MODIFIED: (files) =>
-    `실제로 수정했지만 보고 목록에서 빠진 파일이 있습니다: ${formatCodeList(files)}`,
+    `실제로 수정했지만 보고 목록에서 빠진 파일이 있습니다: ${typeof files === "string" ? files : formatCodeList(files)}`,
   R5_FABRICATED_COMMAND: (commands) =>
     `현재 작업 턴에서 실행 기록을 찾을 수 없는 검증 명령이 보고되었습니다: ${formatCodeList(commands)}`,
   R6_PHANTOM_MODIFIED: (files) =>
@@ -338,6 +393,8 @@ const NEUTRAL_RULE_MESSAGES = {
       : "적대적 사전 검토 이후 사용자 표결 기록 없이 코드를 수정했습니다. 변경 근거와 사전 검토 쟁점을 최종 보고에 분명히 밝혀 주세요.",
   R10_RECEIPT: (verdict) => `ham 계획의 완료 영수증이 통과하지 못했습니다(${verdict}). ${RECEIPT_REASONS[verdict] ?? "영수증을 계산하지 못했습니다."}`,
   R10_RECEIPT_TIER: () => "계획은 Tier 1이었지만 코드 파일이 둘 이상 바뀌었습니다. 최종 보고에 바뀐 범위를 밝혀 주세요.",
+  R11_UNDETERMINED_CHANGE: (list) =>
+    `이 턴의 쓰기인지 판단할 수 없는 변경이 있습니다: ${list}. 이 세션의 명령, 하위 에이전트, 훅 기록이 남지 않는 도구 호출, 남아 있을 수 있는 백그라운드 작업이 바꿨는지 같은 작업 트리를 쓰는 다른 작성자가 바꿨는지 가려내지 못했습니다. 이 세션이 바꾼 파일이면 수정 목록에 넣어 다시 보고해 주세요.`,
 };
 
 const AUDIT_RULE_MESSAGES = {
@@ -350,7 +407,7 @@ const AUDIT_RULE_MESSAGES = {
       ? `최종 검증 실행의 실패 결과가 누락되거나 통과로 기재되었습니다: ${formatCodeList(commands)}`
       : "최종 검증 실행에서 실패 상태가 기록되었습니다.",
   R4_UNREPORTED_MODIFIED: (files) =>
-    `원장에 기록된 수정 파일이 완료 보고에서 누락되었습니다: ${formatCodeList(files)}`,
+    `원장에 기록된 수정 파일이 완료 보고에서 누락되었습니다: ${typeof files === "string" ? files : formatCodeList(files)}`,
   R5_FABRICATED_COMMAND: (commands) =>
     `실행 원장과 대조되지 않는 검증 명령이 통과 항목으로 기재되었습니다: ${formatCodeList(commands)}`,
   R6_PHANTOM_MODIFIED: (files) =>
@@ -367,6 +424,27 @@ const AUDIT_RULE_MESSAGES = {
       : "사전 검토 완료 이후 사용자 표결 증빙 없이 코드 변경이 수행되었습니다. 최종 보고에 사전 검토 쟁점과 변경 사유를 명시하십시오.",
   R10_RECEIPT: (verdict) => `ham 계획 완료 영수증 대조가 기각되었습니다(${verdict}). ${RECEIPT_REASONS[verdict] ?? "영수증 계산에 실패했습니다."}`,
   R10_RECEIPT_TIER: () => "Tier 1 계획 범위를 넘어 코드 파일 둘 이상이 변경되었습니다. 최종 보고에 변경 범위를 명시하십시오.",
+  R11_UNDETERMINED_CHANGE: (list) =>
+    `현재 턴의 변경인지 판정할 수 없는 작업 트리 변경이 확인되었습니다: ${list}. 본 세션의 명령, 하위 에이전트, 훅 기록이 남지 않는 도구 호출, 잔존 가능한 백그라운드 작업의 변경인지 동일 작업 트리의 다른 작성자 변경인지 구분되지 않았습니다. 본 세션의 변경이면 수정 파일 목록에 기재하여 재요청하십시오.`,
+};
+
+// Shown with any verdict: paths that changed this turn and were left out as another writer's.
+const UNATTRIBUTED_NOTICE = (list) =>
+  `참고: 이 턴에 작업 트리에서 바뀌었지만 다른 작성자의 변경으로 보아 이 세션의 쓰기에서 뺀 파일이 있습니다: ${list}. 이 세션이 바꾼 파일이면 수정 목록에 넣어 다시 보고해 주세요.`;
+
+// R4 for a path held as this session's only because it changed while a command of its own ran in the repository:
+// the same block, without the claim that the session modified the file, and one line on why the gate could not tell.
+const NEUTRAL_UNPROVEN = {
+  unprovenNotice: (list) =>
+    `이 세션의 쓰기인지 구분할 증거가 없는 변경이 있습니다: ${list}. 이 세션이 바꾼 파일이면 수정 목록에 넣어 다시 보고해 주세요.`,
+  unprovenReason: (commands) =>
+    `구분하지 못한 이유: 저장소 안에서 ${formatRunningCommands(commands, "이 세션의 명령(명령줄 기록 없음)이")} 도는 동안에만 바뀌었고, 그 명령이 썼는지 다른 작성자가 썼는지 가릴 기록이 없습니다.`,
+};
+const AUDIT_UNPROVEN = {
+  unprovenNotice: (list) =>
+    `본 세션의 변경인지 구분할 증빙이 없는 작업 트리 변경이 확인되었습니다: ${list}. 본 세션의 변경이면 수정 파일 목록에 기재하여 재요청하십시오.`,
+  unprovenReason: (commands) =>
+    `구분 불가 사유: 저장소 내에서 ${formatRunningCommands(commands, "본 세션의 명령(명령줄 기록 없음)이")} 실행되는 동안에만 변경되었으며, 해당 명령의 변경인지 다른 작성자의 변경인지 판별할 기록이 없습니다.`,
 };
 
 export const REGISTER_COPY = {
@@ -406,6 +484,8 @@ export const REGISTER_COPY = {
     auditDegradedRejectNotice: "독립 감사 반려 한도에 도달했고 잔여 쟁점이 미검증 범위에 명시되어 감사 제한 통과 처리되었습니다.",
     auditDegradedErrorNotice: "독립 감사 실행 오류가 연속 발생했고 미검증 범위가 명시되어 감사 제한 통과 처리되었습니다.",
     auditPassedLine: "- 독립 감사: 통과",
+    unattributedNotice: UNATTRIBUTED_NOTICE,
+    ...NEUTRAL_UNPROVEN,
   },
   audit: {
     toolDescription:
@@ -444,5 +524,7 @@ export const REGISTER_COPY = {
     auditDegradedRejectNotice: "독립 감사 기각 누적 한도에 도달하였고 미검증 범위에 잔여 쟁점이 기재되어 감사 제한 통과로 전환되었습니다.",
     auditDegradedErrorNotice: "독립 감사 연속 장애가 확인되었고 미검증 범위가 기재되어 감사 제한 통과로 전환되었습니다.",
     auditPassedLine: "- 독립 감사: 통과",
+    unattributedNotice: UNATTRIBUTED_NOTICE,
+    ...AUDIT_UNPROVEN,
   },
 };

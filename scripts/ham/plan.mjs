@@ -157,6 +157,7 @@ function storePlan(parsed, ctx, dataDir, planPath, observed) {
     reasons: decision.reasons, receiptLocked, root: previous?.root ?? root, head: previous ? previous.head : gitLedger.gitHead || null,
     baseTree: previous ? previous.baseTree : gitLedger.gitRoot ? measurableTree(root) : null,
     observed, metrics: decision.metrics, quark: parsed.quark, oracles, graphSpecPath, plannedAt: new Date().toISOString(),
+    ...(previous && Object.hasOwn(previous, "crossAuditAttempts") && { crossAuditAttempts: previous.crossAuditAttempts }),
     ...(runId && { runId }),
     ...((runId || previous?.rounds) && { rounds: previous?.rounds ?? [] }),
   };

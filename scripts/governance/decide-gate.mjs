@@ -3,10 +3,13 @@ import { dirname, isAbsolute, join, posix, relative, resolve, win32 } from "node
 import {
   ALLOWED_AUDIT_ESCALATION_MODES,
   ALLOWED_SCHEMA_REGISTERS,
+  CROSS_AUDIT_COMMANDS,
   PASSING_VERDICTS,
   POLLUTION_WARNING_LINE,
   REGISTER_COPY,
   RISK_REASON_LABELS,
+  formatShortCodeList,
+  isExemptDocOrAssetPath,
 } from "./constants.mjs";
 import {
   MAX_PYTEST_CONFIG_LINE_CHARS,
@@ -2018,13 +2021,35 @@ export function formatGateReceipt({
   const copy = resolveCopy(register);
   const header = copy.headers[verdict] ?? copy.headers.REJECT;
   const lines = [header, copy.summaries[verdict] ?? copy.summaries.REJECT];
+  // Lines whose path list has to fit what is left of the answer once every other line is written.
+  const listLines = [];
+  const addListLine = (items, render) => {
+    listLines.push({ index: lines.length, items, render });
+    lines.push(render(""));
+  };
+  const addRuleLine = (rule, prefix = "- ") => {
+    if (rule === "R11_UNDETERMINED_CHANGE") {
+      addListLine(details.undeterminedChanges ?? [], (list) => prefix + copy.ruleMessages[rule](list));
+      return;
+    }
+    if (rule === "R4_UNREPORTED_MODIFIED") {
+      // Only timing ties the unproven paths to the session, so they go under their own words; the others keep R4's.
+      const unproven = new Set(details.unprovenModified ?? []);
+      const known = (details.unreportedModified ?? []).filter((file) => !unproven.has(file));
+      if (known.length > 0 || unproven.size === 0) addListLine(known, (list) => prefix + copy.ruleMessages[rule](list));
+      if (unproven.size > 0) {
+        addListLine(details.unprovenModified, (list) => prefix + copy.unprovenNotice(list));
+        lines.push(`  ${copy.unprovenReason(details.unprovenCommands ?? [])}`);
+      }
+      return;
+    }
+    const msg = buildRuleLine(rule, details, copy);
+    if (msg) lines.push(prefix + msg);
+  };
 
   if (verdict === "PASS_WITH_DEGRADATION") {
     lines.push(`- ${copy.degradedNotice}`);
-    for (const rule of details.degradedFromBlockedRules ?? []) {
-      const msg = buildRuleLine(rule, details, copy);
-      if (msg) lines.push(`- ${msg}`);
-    }
+    for (const rule of details.degradedFromBlockedRules ?? []) addRuleLine(rule);
   } else if (verdict === "PASS_WITH_AUDIT_DEGRADATION") {
     const notice =
       details.auditDegradationReason === "error" ? copy.auditDegradedErrorNotice : copy.auditDegradedRejectNotice;
@@ -2035,23 +2060,35 @@ export function formatGateReceipt({
       lines.push(riskLine);
     }
   } else {
-    for (const rule of blockedRules) {
-      const msg = buildRuleLine(rule, details, copy);
-      if (msg) lines.push(`- ${msg}`);
-    }
+    for (const rule of blockedRules) addRuleLine(rule);
   }
 
   if (auditPassed && (verdict === "PASS" || verdict === "PASS_WITH_WARNING")) {
     lines.push(copy.auditPassedLine);
   }
 
-  for (const rule of warnedRules) {
-    const msg = buildRuleLine(rule, details, copy);
-    if (msg) lines.push(`- 주의: ${msg}`);
+  for (const rule of warnedRules) addRuleLine(rule, "- 주의: ");
+
+  // Not a rule: the gate says which changes it left out of this session's account, whatever the verdict.
+  if (Array.isArray(details.unattributedChanges) && details.unattributedChanges.length > 0) {
+    addListLine(details.unattributedChanges, (list) => `- ${copy.unattributedNotice(list)}`);
   }
 
   if (pollutionAlert) {
     lines.push(POLLUTION_WARNING_LINE);
+  }
+
+  if (listLines.length > 0) {
+    // The MCP server can prepend a HSTACK-RECEIPT line. Leave room for its verdict and digest.
+    let available = 2048 - 128 - Buffer.byteLength(lines.join("\n"), "utf8");
+    // The shortest list is fitted first, so the room it does not need goes to the longer ones.
+    const need = (line) => Buffer.byteLength(formatShortCodeList(line.items, Infinity), "utf8");
+    const order = [...listLines].sort((a, b) => need(a) - need(b));
+    order.forEach((line, i) => {
+      const list = formatShortCodeList(line.items, Math.floor(available / (order.length - i)));
+      available -= Buffer.byteLength(list, "utf8");
+      lines[line.index] = line.render(list);
+    });
   }
 
   return lines.join("\n");
@@ -2185,6 +2222,12 @@ export function decideGate(input = {}, context = {}) {
     failedVerifications: [],
     maskedVerifications: [],
     unreportedModified: [],
+    // The part of unreportedModified held as this session's only for having changed while a command of its own ran
+    // in the repository, and the command lines it changed under.
+    unprovenModified: [],
+    unprovenCommands: [],
+    undeterminedChanges: [],
+    unattributedChanges: [],
     fabricatedCommands: [],
     phantomModified: [],
     hedgeHits: 0,
@@ -2240,7 +2283,7 @@ export function decideGate(input = {}, context = {}) {
     };
   }
 
-  const ledger = context.ledger ?? {
+  const givenLedger = context.ledger ?? {
     sessionRole: "main",
     sessionReadFiles: new Set(),
     turnWrittenFiles: new Set(),
@@ -2256,6 +2299,33 @@ export function decideGate(input = {}, context = {}) {
 
   const reportedModified = normalizePathList(input.modified_files, cwd, gitRoot);
   const reportedModifiedSet = new Set(reportedModified);
+  const hasReliableGitStatus = Boolean(gitLedger.gitAvailable && gitLedger.dirtyFilesAvailable !== false);
+  // A written file the report has to name: still changed in the tree or committed this turn, and not on the list.
+  const leftOffReport = (file) =>
+    !(hasReliableGitStatus && !gitLedger.gitDirtyFiles.has(file) && !givenLedger.turnCommittedFiles?.has(file)) && !reportedModifiedSet.has(file);
+  // A change nobody could attribute blocks under its own rule while the report leaves it out. The other checks then
+  // date this session's last code write without it; once the report claims it, the ledger's own date stands again.
+  const undeterminedLeftOff = [...(givenLedger.turnUndeterminedFiles ?? [])].some((file) => givenLedger.turnWrittenFiles.has(file) && leftOffReport(file));
+  let ledger = undeterminedLeftOff && Number.isInteger(givenLedger.lastAttributedCodeWriteStepIndex)
+    ? { ...givenLedger, lastCodeWriteStepIndex: givenLedger.lastAttributedCodeWriteStepIndex }
+    : givenLedger;
+  // A change the gate left to another writer passes when the report leaves it out. Once the report claims it, it is a
+  // write of this session like any other, made when the records saw it change, and every check dates from there.
+  const claimedAsOwn = [...(givenLedger.turnUnattributedFiles ?? [])].filter((file) =>
+    reportedModifiedSet.has(file) && !givenLedger.turnWrittenFiles.has(file) && !(hasReliableGitStatus && !gitLedger.gitDirtyFiles.has(file)));
+  if (claimedAsOwn.length > 0) {
+    ledger = { ...ledger, turnWrittenFiles: new Set(ledger.turnWrittenFiles), turnCodeWrittenFiles: new Set(ledger.turnCodeWrittenFiles) };
+    for (const file of claimedAsOwn) {
+      const seenStep = givenLedger.turnUnattributedSteps?.get(file);
+      const step = Number.isInteger(seenStep) ? seenStep : Number.isInteger(ledger.turnStartStepIndex) ? ledger.turnStartStepIndex : 0;
+      ledger.turnWrittenFiles.add(file);
+      ledger.lastWriteStepIndex = Math.max(ledger.lastWriteStepIndex, step);
+      if (!isExemptDocOrAssetPath(file)) {
+        ledger.turnCodeWrittenFiles.add(file);
+        ledger.lastCodeWriteStepIndex = Math.max(ledger.lastCodeWriteStepIndex, step);
+      }
+    }
+  }
   const reportedInspected = normalizePathList(input.inspected_files, cwd, gitRoot);
   const verificationRuns = normalizeVerificationRuns(input.verification_runs);
   const selfAssessment = typeof input.self_assessment === "string" ? input.self_assessment : "";
@@ -2344,17 +2414,36 @@ export function decideGate(input = {}, context = {}) {
     }
   }
 
-  const hasReliableGitStatus = Boolean(gitLedger.gitAvailable && gitLedger.dirtyFilesAvailable !== false);
   for (const writtenFile of ledger.turnWrittenFiles) {
-    if (hasReliableGitStatus && !gitLedger.gitDirtyFiles.has(writtenFile) && !ledger.turnCommittedFiles?.has(writtenFile)) {
+    if (!leftOffReport(writtenFile)) {
       continue;
     }
-    if (!reportedModifiedSet.has(writtenFile)) {
-      details.unreportedModified.push(writtenFile);
+    // A change nobody could attribute blocks under its own name, never as a write this session is known to have made.
+    if (ledger.turnUndeterminedFiles?.has(writtenFile)) {
+      details.undeterminedChanges.push(writtenFile);
+      continue;
+    }
+    details.unreportedModified.push(writtenFile);
+    // Same rule and same block, but the receipt does not say "modified" where only timing ties the path to the session.
+    const during = ledger.turnOpaqueFiles?.get(writtenFile);
+    if (typeof during === "string") {
+      details.unprovenModified.push(writtenFile);
+      if (!details.unprovenCommands.includes(during)) {
+        details.unprovenCommands.push(during);
+      }
     }
   }
   if (details.unreportedModified.length > 0) {
     blockedRules.push("R4_UNREPORTED_MODIFIED");
+  }
+  if (details.undeterminedChanges.length > 0) {
+    blockedRules.push("R11_UNDETERMINED_CHANGE");
+  }
+  // Changes left out of this session's account are no ground for R2 or R4; the receipt only names them.
+  for (const file of ledger.turnUnattributedFiles ?? []) {
+    if (!ledger.turnWrittenFiles.has(file) && !reportedModifiedSet.has(file) && !(hasReliableGitStatus && !gitLedger.gitDirtyFiles.has(file))) {
+      details.unattributedChanges.push(file);
+    }
   }
 
   for (const run of verificationRuns) {
@@ -2474,12 +2563,27 @@ export function decideGate(input = {}, context = {}) {
     });
   // An async audit still awaiting its answer has no verdict yet, so it is neither an audit nor an audit error.
   const allTurnAudits = Array.isArray(ledger.turnSubagentAudits) ? ledger.turnSubagentAudits.filter((audit) => !audit.pending) : [];
-  const totalAuditRejects = allTurnAudits.filter((audit) => audit.verdict === "REJECT").length;
+  const cross = receipt?.audit;
+  if (cross) details.audit = cross;
+  const crossVerdict = cross?.mode === "cross" && !cross.stale && ["PASS", "REJECT"].includes(cross.verdict);
+  let totalAuditRejects = allTurnAudits.filter((audit) => audit.verdict === "REJECT").length;
   const auditAnchorStep = (audit) =>
     typeof audit.launchedStepIndex === "number" ? audit.launchedStepIndex : audit.stepIndex;
   const postWriteAudits = hasCodeWrite
     ? allTurnAudits.filter((audit) => auditAnchorStep(audit) > ledger.lastCodeWriteStepIndex)
     : allTurnAudits;
+  if (crossVerdict) {
+    // Hook lines and transcript steps are separate clocks. Compare each only with its own writes.
+    const step = ledger.turnExecutions.find(exec => CROSS_AUDIT_COMMANDS.has(exec.command))?.stepIndex;
+    const hookOrdered = Number.isInteger(receipt.auditStartLine) && receipt.auditStartLine > receipt.lastWriteLine;
+    const transcriptOrdered = !hasCodeWrite || (Number.isInteger(step) ? step > ledger.lastCodeWriteStepIndex : receipt.lastWriteLine >= 0);
+    if (hookOrdered && transcriptOrdered) {
+      // Without a common clock, do not let a cross PASS override a same-host verdict.
+      const i = Number.isInteger(step) ? postWriteAudits.findIndex(a => auditAnchorStep(a) > step) : cross.verdict === "PASS" ? 0 : -1;
+      postWriteAudits.splice(i < 0 ? postWriteAudits.length : i, 0, cross);
+      if (cross.verdict === "REJECT") totalAuditRejects += 1;
+    }
+  }
   const latestPostWriteAudit = postWriteAudits.length > 0 ? postWriteAudits[postWriteAudits.length - 1] : null;
   let consecutiveTrailingAuditErrors = 0;
   for (let i = postWriteAudits.length - 1; i >= 0; i -= 1) {

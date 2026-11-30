@@ -18,7 +18,7 @@ import {
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { resolvePluginDataDir } from "../hook-io.mjs";
-import { unchangedShellCallIds } from "./shell-tree.mjs";
+import { readShellAttribution, unchangedShellCallIds } from "./shell-tree.mjs";
 import { classifyCanaryTurn, createCanaryState, transitionCanary } from "./language-canary.mjs";
 import {
   DEFAULT_POLLUTION_THRESHOLDS,
@@ -36,6 +36,7 @@ import {
   readHeadInGitRoot,
   readNumstatBetweenHeads,
   readNumstatSinceHead,
+  readUnrecordedToolSpans,
   resolveGitRootFast,
   snapshotWorkingTree,
   statSnapshotFile,
@@ -828,6 +829,18 @@ function isRiskyShellExec(exec) {
   return exec.kind === "other" || exec.hasPrepSideEffect === true;
 }
 
+// Whether two snapshot signatures show different content or mode. A bare mtime change, an unreadable file, or a
+// large file compared by size alone cannot say, and the caller then keeps the change where it always put it.
+function signatureContentDiffers(before, now) {
+  if (before === SNAPSHOT_UNREADABLE_SIGNATURE || now === SNAPSHOT_UNREADABLE_SIGNATURE) {
+    return false;
+  }
+  if (!Array.isArray(before) || !Array.isArray(now)) {
+    return true;
+  }
+  return before.length !== now.length || before.slice(1).some((value, i) => value !== now[i + 1]);
+}
+
 function syncPendingAsyncAfterWrite(ledger) {
   if (Array.isArray(ledger.pendingAsyncAuditLaunchSteps)) {
     ledger.pendingAsyncAuditsAfterLastWrite = ledger.pendingAsyncAuditLaunchSteps.filter((s) => s > ledger.lastWriteStepIndex).length;
@@ -840,6 +853,15 @@ function syncPendingAsyncAfterWrite(ledger) {
 // Shell commands (sed -i, redirects) write files no write tool records; diff the tree against the turn-start snapshot.
 // Returns true when an arbitrary shell command ran in a git tree that could not be diffed (fail closed).
 export function mergeShellWrittenFiles(ledger, { conversationKey, cwd, dirtyFiles = new Set(), dirtyFilesAvailable = true, diffNumstat = null, dataDir = resolvePluginDataDir() }) {
+  // Changed this turn but not put down as this session's write, and put down only because nothing rules it out.
+  ledger.turnUnattributedFiles = new Set();
+  ledger.turnUndeterminedFiles = new Set();
+  // The step each change left to another writer dates from, should the report claim it as this session's.
+  ledger.turnUnattributedSteps = new Map();
+  // Paths put down as this session's on timing alone, with the command line they changed under ("" when unknown).
+  ledger.turnOpaqueFiles = new Map();
+  // lastCodeWriteStepIndex without the changes nobody could attribute, for a gate that blocks on those under their own rule.
+  ledger.lastAttributedCodeWriteStepIndex = ledger.lastCodeWriteStepIndex;
   // run_command and mcp_agy-fast_fast_run_checks both run arbitrary shell commands.
   const shellExecs = ledger.turnExecutions;
   if (ledger.sessionRole !== "main" || shellExecs.length === 0 || !cwd) {
@@ -848,23 +870,79 @@ export function mergeShellWrittenFiles(ledger, { conversationKey, cwd, dirtyFile
   // A risky call whose tree and HEAD were measured equal before and after it changed nothing; unmeasured calls stay writers.
   const measuredRoot = shellExecs.some((exec) => isRiskyShellExec(exec) && exec.toolUseId) ? resolveGitRootFast(cwd) : null;
   const unchangedIds = measuredRoot ? unchangedShellCallIds(dataDir, conversationKey, measuredRoot) : new Set();
-  const isWriterExec = (exec) => isRiskyShellExec(exec) && !unchangedIds.has(exec.toolUseId);
+  const baseline = readTurnSnapshot({ conversationId: conversationKey, turnStartStepIndex: ledger.turnStartStepIndex, dataDir });
+  const current = baseline ? snapshotWorkingTree(cwd) : null;
+  // Another writer may share the tree. The session's own measurements say which changes none of its calls could have
+  // made; without them every change since the turn began stays this session's, as before.
+  const toolWritten = new Set(ledger.turnWrittenFiles);
+  const attribution = current && current.gitRoot === baseline.gitRoot && Number.isFinite(baseline.capturedAtMs)
+    ? readShellAttribution({ dataDir, conversationKey, gitRoot: current.gitRoot, execs: shellExecs, subagentDispatched: ledger.turnSubagentDispatched === true,
+        sinceMs: baseline.capturedAtMs, toolSpans: () => readUnrecordedToolSpans(ledger.transcriptFile, baseline.capturedAtMs) })
+    : null;
+  const turnScope = attribution ? attribution.scope(baseline.capturedAtMs, (relPath) => toolWritten.has(relPath)) : null;
+  // A subagent of any type was sent out and its calls cannot be seen: the records show none of them, or there are
+  // no records to read them from. What nothing ties to this session is then undetermined, never "modified".
+  const subagentUnseen = ledger.turnSubagentDispatched === true && (attribution ? attribution.subagentUnseen : true);
+  const untied = (relPath) => subagentUnseen && !toolWritten.has(relPath) && turnScope?.classify(relPath) !== "session";
+  // free: leave the path out. unsure: keep it as before and remember that nobody could tell.
+  const verdictFor = (scope, relPath, contentChanged) => {
+    const verdict = scope ? scope.classify(relPath, contentChanged) : untied(relPath) ? "unsure" : "session";
+    if (verdict === "free") {
+      ledger.turnUnattributedFiles.add(relPath);
+      const floor = scope !== turnScope ? lastGateStep : Number.isInteger(ledger.turnStartStepIndex) ? ledger.turnStartStepIndex : -1;
+      ledger.turnUnattributedSteps.set(relPath, Math.max(ledger.turnUnattributedSteps.get(relPath) ?? -1, floor, scope.seenStep(relPath)));
+    } else if (verdict === "unsure") {
+      ledger.turnUndeterminedFiles.add(relPath);
+    } else {
+      const command = scope ? scope.windowCommand(relPath) : null;
+      if (command === null) {
+        ledger.turnOpaqueFiles.delete(relPath);
+      } else {
+        ledger.turnOpaqueFiles.set(relPath, command);
+      }
+    }
+    return verdict;
+  };
+  // A measured call that made none of this session's changes is no writer, whatever another writer did while it ran.
+  const isWriterExec = (exec) => isRiskyShellExec(exec) && !unchangedIds.has(exec.toolUseId) && !turnScope?.cleared(exec.toolUseId);
   const riskyShellExecs = shellExecs.filter(isWriterExec);
   // Date a change at the last command that could have made it: a writer, else a read-only-looking command, else a check.
   const datingStep = (execs) =>
     (execs.findLast(isWriterExec) ?? execs.findLast((exec) => exec.kind === "read_only") ?? execs.at(-1)).stepIndex;
   const riskyStep = riskyShellExecs.at(-1)?.stepIndex ?? -1;
-  const record = (relPath, step) => {
+  // attributedStep null leaves the attributed date where it was.
+  const dateCode = (step, attributedStep = step) => {
+    ledger.lastCodeWriteStepIndex = Math.max(ledger.lastCodeWriteStepIndex, step);
+    if (attributedStep !== null) {
+      ledger.lastAttributedCodeWriteStepIndex = Math.max(ledger.lastAttributedCodeWriteStepIndex, attributedStep);
+    }
+  };
+  const record = (relPath, step, attributedStep = step) => {
     ledger.turnWrittenFiles.add(relPath);
     ledger.turnCodeWrittenFiles.add(relPath);
     ledger.lastWriteStepIndex = Math.max(ledger.lastWriteStepIndex, step);
-    ledger.lastCodeWriteStepIndex = Math.max(ledger.lastCodeWriteStepIndex, step);
+    dateCode(step, attributedStep);
     syncPendingAsyncAfterWrite(ledger);
+  };
+  // The date the same change gets with the undetermined left out. Such a path dates nothing, and a writer whose every
+  // measured change is undetermined re-dates no other path: its change lists say what it could have touched.
+  // toolDated: a write tool dated the path within these calls, and that date stands when no other call re-dates it.
+  const attributedStep = (execs, relPath, step, toolDated) => {
+    if (ledger.turnUndeterminedFiles.has(relPath)) {
+      return null;
+    }
+    const dating = execs.findLast((exec) => isWriterExec(exec) && !turnScope?.held(exec.toolUseId));
+    if (dating) {
+      return dating.stepIndex;
+    }
+    if (toolDated) {
+      return null;
+    }
+    const fallback = execs.findLast((exec) => exec.kind === "read_only") ?? execs.at(-1);
+    return fallback ? Math.min(step, fallback.stepIndex) : step;
   };
   // A write tool already dated its own file; with no writer command in the turn, a check must not re-date it.
   const keepsToolDate = (relPath) => riskyStep === -1 && ledger.turnWrittenFiles.has(relPath);
-  const baseline = readTurnSnapshot({ conversationId: conversationKey, turnStartStepIndex: ledger.turnStartStepIndex, dataDir });
-  const current = baseline ? snapshotWorkingTree(cwd) : null;
   const passingAttempts = ledger.turnGateAttempts.filter((attempt) => PASSING_VERDICTS.has(attempt.verdict));
   const lastGateStep = passingAttempts.at(-1)?.stepIndex ?? -1;
   const activeGate =
@@ -926,12 +1004,15 @@ export function mergeShellWrittenFiles(ledger, { conversationKey, cwd, dirtyFile
       return false;
     }
     ledger.lastWriteStepIndex = Math.max(ledger.lastWriteStepIndex, riskyStep);
-    ledger.lastCodeWriteStepIndex = Math.max(ledger.lastCodeWriteStepIndex, riskyStep);
+    dateCode(riskyStep);
     syncPendingAsyncAfterWrite(ledger);
     // Without a diff any dirty code file may be the shell's, so each one needs reporting and a check after it.
     for (const relPath of dirtyFiles) {
       if (!isExemptDocOrAssetPath(relPath) && !keepsToolDate(relPath)) {
         record(relPath, riskyStep);
+        if (untied(relPath)) {
+          ledger.turnUndeterminedFiles.add(relPath);
+        }
       }
     }
     return true;
@@ -939,6 +1020,9 @@ export function mergeShellWrittenFiles(ledger, { conversationKey, cwd, dirtyFile
   const postGateShell = activeGate ? shellExecs.filter((exec) => exec.stepIndex > lastGateStep) : [];
   const postGateWriter = postGateShell.some(isWriterExec);
   const toolWroteAfterGate = (relPath) => (ledger.turnToolWriteSteps.get(relPath) ?? -1) > lastGateStep;
+  const gateScope = attribution && activeGate && Number.isFinite(activeGate.capturedAtMs)
+    ? attribution.scope(activeGate.capturedAtMs, toolWroteAfterGate)
+    : null;
   const preGateShell = postGateShell.length > 0 ? shellExecs.filter((exec) => exec.stepIndex < lastGateStep) : shellExecs;
   const preGateKeepsToolDate = (relPath) => !preGateShell.some(isWriterExec) && ledger.turnWrittenFiles.has(relPath);
 
@@ -991,7 +1075,9 @@ export function mergeShellWrittenFiles(ledger, { conversationKey, cwd, dirtyFile
           hasDefinitePostGateDocChange = true;
         }
       }
-      if (hasDefinitePostGateDocChange) {
+      // A commit is this session's by the HEAD tracking above; any other doc change goes by what the records say.
+      if (hasDefinitePostGateDocChange && (inSinceGate ||
+          verdictFor(gateScope, relPath, gateDoc !== undefined ? signatureContentDiffers(gateDoc, nowDoc) : !postGateDocTruncated) !== "free")) {
         ledger.turnWrittenFiles.add(relPath);
         ledger.lastWriteStepIndex = Math.max(ledger.lastWriteStepIndex, postGateStep);
         postGateHandledDocs.add(relPath);
@@ -1043,6 +1129,10 @@ export function mergeShellWrittenFiles(ledger, { conversationKey, cwd, dirtyFile
       docChangedThisTurn = freshMs !== null && freshMs >= turnCutoffMs;
     }
     if (!docChangedThisTurn) {
+      continue;
+    }
+    if (!sinceTurn.has(relPath) &&
+        verdictFor(turnScope, relPath, beforeDoc !== undefined ? signatureContentDiffers(beforeDoc, nowDoc) : !turnDocTruncated) === "free") {
       continue;
     }
     const alreadyTrackedByTool = preGateKeepsToolDate(relPath);
@@ -1114,12 +1204,17 @@ export function mergeShellWrittenFiles(ledger, { conversationKey, cwd, dirtyFile
     }
     return undefined;
   };
-  const changedBetween = (fromSnap, committed, relPath) => {
-    const before = signatureIn(fromSnap, relPath);
+  const signaturesBetween = (fromSnap, committed, relPath) => {
     const fromCurrent = signatureIn(current, relPath);
-    const now = fromCurrent !== undefined ? fromCurrent : committed.has(relPath) ? statSignature(current.gitRoot, relPath) : undefined;
+    return [signatureIn(fromSnap, relPath), fromCurrent !== undefined ? fromCurrent : committed.has(relPath) ? statSignature(current.gitRoot, relPath) : undefined];
+  };
+  const changedBetween = (fromSnap, committed, relPath) => {
+    const [before, now] = signaturesBetween(fromSnap, committed, relPath);
     return before !== undefined ? !sameFileSignature(before, now) : now !== undefined;
   };
+  // A path a commit touched stays this session's by the HEAD tracking above; any other goes by what the records say.
+  const isFree = (scope, fromSnap, committed, relPath) =>
+    !committed.has(relPath) && verdictFor(scope, relPath, signatureContentDiffers(...signaturesBetween(fromSnap, committed, relPath))) === "free";
   const canDiffTurnUntracked = Boolean(!baseline.untrackedTruncated && !current.untrackedTruncated && baseline.untrackedFiles && current.untrackedFiles);
   const canDiffGateUntracked = Boolean(
     postGateShell.length > 0 &&
@@ -1151,16 +1246,26 @@ export function mergeShellWrittenFiles(ledger, { conversationKey, cwd, dirtyFile
     }
     const isTrackedCandidate = trackedKeySet.has(relPath);
     const canCheckGate = postGateShell.length > 0 && activeGate && (isTrackedCandidate || gateUntrackedKeySet.has(relPath));
-    if (canCheckGate && changedBetween(activeGate, sinceGate, relPath)) {
+    // A change since the gate that is not this session's falls through, so an earlier write of the same path still counts.
+    if (canCheckGate && changedBetween(activeGate, sinceGate, relPath) && !isFree(gateScope, activeGate, sinceGate, relPath)) {
       if (postGateWriter || !toolWroteAfterGate(relPath)) {
-        record(relPath, datingStep(postGateShell));
+        const step = datingStep(postGateShell);
+        record(relPath, step, attributedStep(postGateShell, relPath, step, toolWroteAfterGate(relPath)));
       }
       continue;
     }
     const canCheckTurn = isTrackedCandidate || turnUntrackedKeySet.has(relPath);
-    if (canCheckTurn && changedBetween(baseline, sinceTurn, relPath) && !preGateKeepsToolDate(relPath)) {
-      record(relPath, preGateShell.length > 0 ? datingStep(preGateShell) : ledger.turnStartStepIndex);
+    if (canCheckTurn && changedBetween(baseline, sinceTurn, relPath) && !preGateKeepsToolDate(relPath) && !isFree(turnScope, baseline, sinceTurn, relPath)) {
+      const step = preGateShell.length > 0 ? datingStep(preGateShell) : ledger.turnStartStepIndex;
+      record(relPath, step, attributedStep(preGateShell, relPath, step, toolWritten.has(relPath)));
     }
+  }
+  for (const relPath of ledger.turnWrittenFiles) {
+    ledger.turnUnattributedFiles.delete(relPath);
+  }
+  // A file a write tool wrote this turn is this session's under its own name, whatever happened to it afterwards.
+  for (const relPath of toolWritten) {
+    ledger.turnUndeterminedFiles.delete(relPath);
   }
 
   const untrackedIncomplete = Boolean(
@@ -1178,10 +1283,13 @@ export function mergeShellWrittenFiles(ledger, { conversationKey, cwd, dirtyFile
         const freshMs = statFreshnessMs(current.gitRoot, relPath);
         if (freshMs !== null && freshMs >= cutoffMs && !keepsToolDate(relPath)) {
           record(relPath, step);
+          if (untied(relPath)) {
+            ledger.turnUndeterminedFiles.add(relPath);
+          }
         }
       }
       ledger.lastWriteStepIndex = Math.max(ledger.lastWriteStepIndex, step);
-      ledger.lastCodeWriteStepIndex = Math.max(ledger.lastCodeWriteStepIndex, step);
+      dateCode(step);
       syncPendingAsyncAfterWrite(ledger);
     };
     if (postGateWriter || lastGateStep === -1 || riskyStep > lastGateStep) {
@@ -1193,7 +1301,7 @@ export function mergeShellWrittenFiles(ledger, { conversationKey, cwd, dirtyFile
     const postMissingGateExec = shellExecs.findLast((exec) => exec.stepIndex > lastGateStep && isWriterExec(exec));
     if (postMissingGateExec) {
       ledger.lastWriteStepIndex = Math.max(ledger.lastWriteStepIndex, postMissingGateExec.stepIndex);
-      ledger.lastCodeWriteStepIndex = Math.max(ledger.lastCodeWriteStepIndex, postMissingGateExec.stepIndex);
+      dateCode(postMissingGateExec.stepIndex);
       syncPendingAsyncAfterWrite(ledger);
       return true;
     }

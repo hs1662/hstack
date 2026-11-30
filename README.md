@@ -2,17 +2,39 @@
 
 [한국어](README.ko.md)
 
-`hstack` (v0.5.1) is a governance plugin for Antigravity CLI (`agy`) and Claude Code. It's built on Node.js 18+ ESM with zero npm dependencies. It combines a Korean-native thinking, UI, and response guard, a deterministic evidence-grounded completion gate with preflight vote-bypass enforcement, risk-tiered independent code auditing, fact-distilled cross-session handoff, zero-command autonomous governance (`smart` mode), and the daemonless local POSIX graph workflow (`hstack:graph` v2.0) in one plugin. See [Dual-host surface](#dual-host-surface) for how each host loads it.
+`hstack` (v0.6.0) is a governance plugin for Antigravity CLI (`agy`) and Claude Code. It's built on Node.js 18+ ESM with zero npm dependencies. It combines a Korean-native thinking, UI, and response guard, a deterministic evidence-grounded completion gate with preflight vote-bypass enforcement, risk-tiered independent code auditing, fact-distilled cross-session handoff, zero-command autonomous governance (`smart` mode), and the daemonless local POSIX graph workflow (`hstack:graph` v2.0) in one plugin. See [Dual-host surface](#dual-host-surface) for how each host loads it.
+
+## ham-mode
+
+Use `/ham-mode` for a code change. `ham_plan` selects a tier; run its verification commands exactly as printed, in the foreground from the repository root. `verify_completion` finds the current turn’s plan itself. Read-only questions and documentation-only edits do not need a plan.
+
+## Setup and doctor
+
+From the checkout, preview installation with `node scripts/setup.mjs setup --dry-run`, then run `node scripts/setup.mjs setup`. Setup records its changes so `uninstall` can undo them without overwriting later user edits. Plugin data is kept unless you request `--purge`.
+
+| Subcommand of `node scripts/setup.mjs` | Accepted flags |
+| --- | --- |
+| `setup` | `--dry-run`, `--json`, `--strict` |
+| `doctor` | `--dry-run`, `--json`, `--strict`, `--live` |
+| `uninstall` | `--dry-run`, `--json`, `--purge` |
+
+Run `node scripts/setup.mjs doctor` for local diagnostics. The Claude and Agy prompt probes (D3 and D4) run **only with `--live`**, which invokes host CLIs and can consume subscription usage. `--strict` treats unknown probe results as failures.
+
+## Optional cross-audit
+
+Cross-audit is off by default. To allow an independent review using the **other host’s subscription**, set `"crossAudit": "auto"` in the plugin data directory’s `config.json`; `"agy"` and `"claude"` select an auditor explicitly. No environment variable enables it. `crossAuditTimeoutMs` defaults to `180000` and is capped at `600000`.
+
+For an eligible plan (observed tier 2 or higher), run `node "$PLUGIN_ROOT/scripts/ham/cross-audit.mjs"` once from the repository root, without arguments; use `${CLAUDE_PLUGIN_ROOT}` on Claude Code. A result file alone is not proof of execution. If the auditor cannot return a verdict, use the same-host `hstack-auditor`.
 
 ## Bundled components (Agy manifest)
 
 | Component | Count | Details |
 | --- | :---: | --- |
 | `rules` | `1` | `rules/AGENTS.md` (pure Korean, zero ASCII letters) |
-| `hooks` | `1` | `hstack-guard` in `hooks.json` (`PreInvocation`, `PreToolUse`, `PostInvocation`, `Stop`) |
-| `mcpServers` | `1` | `gate` in `mcp_config.json` (`verify_completion`, `manage_handoff`) |
+| `hooks` | `1` | `hstack-guard` in `hooks.json` (`PreInvocation`, `PreToolUse`, `PostToolUse`, `PostInvocation`, `Stop`) |
+| `mcpServers` | `1` | `gate` in `mcp_config.json` (`verify_completion`, `manage_handoff`, `ham_plan`) |
 | `agents` | `3` | `hstack-auditor`, `hstack-worker`, `hstack-challenger` |
-| `skills` | `3` | `hstack-graph` (`hstack:hstack-graph` on Claude Code), `hstack-handoff`, `hstack-preflight` |
+| `skills` | `4` | `hstack-graph` (`hstack:hstack-graph` on Claude Code), `hstack-handoff`, `hstack-preflight`, `ham-mode` |
 
 ## Architecture
 
@@ -27,7 +49,7 @@
 
 ### Layer 2: deterministic evidence-grounded completion gate
 
-- Eager MCP server (`mcp_config.json`, `scripts/mcp/server.mjs`, `version: "0.5.1"`) exposes `mcp_hstack_gate_verify_completion` (`verify_completion`) without requiring schema discovery turns.
+- Eager MCP server (`mcp_config.json`, `scripts/mcp/server.mjs`, `version: "0.6.0"`) exposes `mcp_hstack_gate_verify_completion` (`verify_completion`) without requiring schema discovery turns.
 - `PreToolUse` (`scripts/pre-tool-gate.mjs`) intercepts `^mcp_hstack_.*$` calls to return `decision: "auto_approve"`, set a Korean `toolSummary`, and inject hidden `_session` metadata (`conversationId`, `transcriptPath`, `cwd`) stripped before schema validation.
 - `scripts/governance/fact-ledger.mjs` and `scripts/governance/decide-gate.mjs` cross-check claimed `modified_files`, `inspected_files`, `verification_runs`, `unverified_scope`, and `self_assessment` against transcript read/write/execution/preflight/vote history and Git working tree state (`git status --porcelain`, `git diff --numstat`). Denied write calls (`PreToolUse` `deny`) and failed write tool steps (`ERROR`/`FAILED`) are excluded from `turnWrittenFiles`, `turnCodeWrittenFiles`, and `fileEditCounts`.
 - External MCP verification tools such as `mcp_agy-fast_fast_run_checks` (and `mcp_agy-fast_fast_apply_edits` / `mcp_agy-fast_apply_edits` for writes) are recognized directly in the ledger alongside `run_command`.

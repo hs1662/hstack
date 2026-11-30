@@ -3,7 +3,7 @@
 import { closeSync, existsSync, fstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { appendAuditRecord } from "./governance/audit-log.mjs";
-import { readGovernanceConfig, resolveAutonomyMode, resolveAutonomyThresholds } from "./governance/config.mjs";
+import { readGovernanceConfig, resolveAutonomyMode, resolveAutonomyThresholds, resolveCrossAudit } from "./governance/config.mjs";
 import {
   AUDITOR_AGENT_NAME,
   AUDITOR_ROLE_LABEL,
@@ -11,6 +11,8 @@ import {
   CHALLENGER_AGENT_NAME,
   CHALLENGER_ROLE_LABEL,
   CHALLENGER_SESSION_MARKER,
+  CROSS_AUDIT_COMMANDS,
+  CROSS_AUDIT_KEY,
   EXEC_TOOL_NAMES,
   HAM_TOOL_NAME,
   HANDOFF_TOOL_NAME,
@@ -41,8 +43,8 @@ import {
   isStrictlyReadOnlyShell,
   resolveEffectiveConversationKey,
 } from "./governance/handoff-store.mjs";
-import { recordShellTreeBefore } from "./governance/shell-tree.mjs";
-import { appendRun, latestPlan } from "./ham/runs.mjs";
+import { recordShellTreeBefore, recordShellTreeSkip, recordShellTreeWrite, shellCallLeavesRootAlone } from "./governance/shell-tree.mjs";
+import { appendRun, latestPlan, readPlan } from "./ham/runs.mjs";
 import {
   isDirectExecution,
   parseHookPayload,
@@ -453,6 +455,14 @@ function recordHamRun(toolCall, { payload, cwd, conversationId, options, result 
     }
     // Units may share one command line; a single run measures all of them.
     const keys = EXEC_TOOL_NAMES.has(toolCall.name) ? plan.oracles.filter((o) => o.commandLine === args.CommandLine).map((o) => o.key) : [];
+    if (EXEC_TOOL_NAMES.has(toolCall.name) && CROSS_AUDIT_COMMANDS.has(args.CommandLine) &&
+        resolveCrossAudit(dataDir, options?.governanceConfig).mode !== "off") {
+      // Unlike ordinary oracles, a cross-host verdict must not use a previous turn's latest plan.
+      const path = pickPreferredTranscriptPath(payload.transcriptPath ?? payload.transcript_path);
+      const ledger = options?.ledger ?? (path && readTurnLedger(path, cwd, plan.root));
+      if (ledger?.transcriptAvailable && Number.isInteger(ledger.turnStartStepIndex) &&
+          readPlan(dataDir, conversationKey, ledger.turnStartStepIndex)?.planId === plan.planId) keys.push(CROSS_AUDIT_KEY);
+    }
     const background = args.run_in_background === true || args.Wait === false;
     // Agy runs a command in its Cwd argument when one is given; only the repository root measures the planned tree.
     const runCwd = typeof args.Cwd === "string" && args.Cwd ? args.Cwd : cwd;
@@ -468,18 +478,37 @@ function recordHamRun(toolCall, { payload, cwd, conversationId, options, result 
 }
 
 // Measures the tree before a foreground shell call that could write, so the gate dates a change at the call that made it.
+// A call that could write but is not measured leaves a skip line instead, so its time is never read as idle time.
 function recordShellTreeStart(toolCall, { payload, cwd, conversationId, options }) {
   const args = toolCall.args ?? {};
   const rawToolName = payload.raw?.tool_name ?? "";
   const command = typeof args.CommandLine === "string" ? args.CommandLine : typeof args.command === "string" ? args.command : "";
-  // Background and detached work can write after the call returns, and PowerShell detaches in ways no pattern here covers.
-  if (!cwd || !command || args.run_in_background === true || args.Wait === false || rawToolName === "PowerShell") return;
-  if (isStrictlyReadOnlyShell(toolCall, rawToolName) || leavesDetachedShellWork(command)) return;
+  if (!cwd || !command || isStrictlyReadOnlyShell(toolCall, rawToolName)) return;
   const dataDir = options?.dataDir ?? resolvePluginDataDir();
-  // A command that names the record store could append its own after line, so it stays unmeasured.
-  if (command.includes("shell-trees") || command.includes(dataDir)) return;
-  recordShellTreeBefore({ dataDir, conversationKey: resolveEffectiveConversationKey(conversationId, cwd),
-    toolUseId: payload.raw?.tool_use_id ?? toolCall.id ?? "", cwd });
+  const call = { dataDir, conversationKey: resolveEffectiveConversationKey(conversationId, cwd),
+    toolUseId: payload.raw?.tool_use_id ?? toolCall.id ?? "", cwd, command };
+  // A command that names the record store could append its own lines, so it stays unmeasured and is never taken at its word.
+  if (command.includes("shell-trees") || command.includes(dataDir)) {
+    recordShellTreeSkip(call);
+    return;
+  }
+  const quiet = shellCallLeavesRootAlone({ command, cwd, runCwd: typeof args.Cwd === "string" ? args.Cwd : "", powershell: rawToolName === "PowerShell" });
+  // Background and detached work can write after the call returns, and PowerShell detaches in ways no pattern here covers.
+  if (args.run_in_background === true || args.Wait === false || rawToolName === "PowerShell" || leavesDetachedShellWork(command)) {
+    recordShellTreeSkip({ ...call, quiet });
+    return;
+  }
+  recordShellTreeBefore({ ...call, quiet });
+}
+
+// The paths an allowed write tool call names. A subagent's call reaches this hook but no main transcript,
+// so the gate reads these lines to keep its writes this session's.
+function recordToolWrite(toolCall, { payload, cwd, conversationId, options, result }) {
+  if (result.decision === "deny" || !cwd) return;
+  try {
+    recordShellTreeWrite({ dataDir: options?.dataDir ?? resolvePluginDataDir(), conversationKey: resolveEffectiveConversationKey(conversationId, cwd),
+      toolUseId: payload.raw?.tool_use_id ?? toolCall.id ?? "", cwd, paths: extractToolPaths(toolCall, cwd, resolveGitRootFast(cwd)).writePaths });
+  } catch {}
 }
 
 export function handlePreToolGate(stdinText, options = {}) {
@@ -503,6 +532,7 @@ export function handlePreToolGate(stdinText, options = {}) {
   if (WRITE_TOOL_NAMES.has(toolName)) {
     const result = handleWriteToolCircuitBreaker(toolCall, { cwd, transcriptPath, conversationId, options });
     recordHamRun(toolCall, { payload, cwd, conversationId, options, result });
+    recordToolWrite(toolCall, { payload, cwd, conversationId, options, result });
     return result;
   }
 

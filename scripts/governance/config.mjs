@@ -44,6 +44,14 @@ export function resolveHamMode(dataDir = resolvePluginDataDir(), configOverride 
   return ALLOWED_HAM_MODES.has(cfgVal) ? cfgVal : DEFAULT_HAM_MODE;
 }
 
+// Calling another subscription requires an explicit config choice, never an environment override.
+export function resolveCrossAudit(dataDir = resolvePluginDataDir(), configOverride = null) {
+  const config = configOverride ?? readGovernanceConfig(dataDir);
+  const mode = ["agy", "claude", "auto"].includes(config?.crossAudit) ? config.crossAudit : "off";
+  const timeout = config?.crossAuditTimeoutMs;
+  return { mode, timeoutMs: Number.isInteger(timeout) && timeout > 0 ? Math.min(timeout, 600000) : 180000 };
+}
+
 export function resolveAutonomyThresholds(dataDir = resolvePluginDataDir(), configOverride = null) {
   const config = configOverride ?? readGovernanceConfig(dataDir);
   const raw =
