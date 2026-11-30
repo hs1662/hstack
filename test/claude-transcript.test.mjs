@@ -326,7 +326,7 @@ test("wrapped [SYSTEM NOTIFICATION - NOT USER INPUT] task-notification prompts s
 
   const { cwd, path } = transcript(t, [
     user(korean),
-    assistant(call("w1", "Write", { file_path: "/fixture/app.mjs", content: "x" })),
+    assistant(call("w1", "Write", { file_path: "app.mjs", content: "x" })),
     user([result("w1", "File created")]),
     user(wrapped),
     assistant(text("완료했습니다.")),

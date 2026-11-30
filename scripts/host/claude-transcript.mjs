@@ -15,7 +15,7 @@ const MAX_BLOCKS = 256;
 const TEXT_CHARS = 16_384;
 const AGY_TYPES = new Set(["USER_INPUT", "PLANNER_RESPONSE", "SYSTEM_MESSAGE", "GENERIC", "ERROR_MESSAGE"]);
 const CLAUDE_METADATA = new Set(["session-owner", "queue-operation", "attachment", "summary", "file-history-snapshot", "system", "progress"]);
-const ignoredPrompt = /^\s*(?:<(?:system-reminder|local-command-caveat|local-command-stdout|command-name|task-notification|teammate-message)(?:\s[^<>]*)?>|\[Request interrupted by user(?: for tool use)?\]\s*$)/i;
+const ignoredPrompt = /^\s*(?:<(?:system-reminder|local-command-caveat|local-command-stdout|command-name|task-notification|teammate-message)(?:\s[^<>]*)?>|\[SYSTEM NOTIFICATION - NOT USER INPUT\]\s*\r?\n(?:[\s\S]{0,600}?)<task-notification(?:\s[^<>]*)?>|\[Request interrupted by user(?: for tool use)?\]\s*$)/i;
 const ROLE_MARKERS = new Set([AUDITOR_SESSION_MARKER, CHALLENGER_SESSION_MARKER, WORKER_SESSION_MARKER]);
 
 // The ledger takes a role only from a whole marker line, so a clipped prompt without one still opens as main.
