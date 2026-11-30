@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   closeSync,
+  existsSync,
   fstatSync,
   lstatSync,
   mkdirSync,
@@ -351,6 +352,7 @@ export function runInCowOverlay({
   argv = null,
   timeoutMs = 30_000,
   keepUpper = false,
+  env = null,
 } = {}) {
   if (!lowerDir || typeof lowerDir !== "string" || UNSAFE_OVERLAY_PATH_RE.test(lowerDir)) {
     throw new RangeError("lowerDir must be a valid path without overlay option delimiters (, : NUL CR LF)");
@@ -368,6 +370,7 @@ export function runInCowOverlay({
     const upperDir = join(sandboxDir, "upper");
     const workDir = join(sandboxDir, "work");
     const mountDir = join(sandboxDir, "mnt");
+    const mountMarker = join(sandboxDir, "mount-ok");
     for (const dir of [upperDir, workDir, mountDir]) {
       if (UNSAFE_OVERLAY_PATH_RE.test(dir)) {
         throw new RangeError("temporary sandbox path contains unsafe overlay option delimiter");
@@ -376,18 +379,21 @@ export function runInCowOverlay({
     }
 
     const mountOpts = `lowerdir=${lowerDir},upperdir=${upperDir},workdir=${workDir}`;
-    // Keep mount strictly separate from inner command via positional args so ';' or '||' in command cannot interfere.
+    // Keep mount strictly separate from inner command via positional args and a host-visible marker file
+    // so an inner command returning exit code 125 is never misclassified as a mount failure.
     const wrapper = command
-      ? 'mount -t overlay overlay -o "$1" "$2" || exit 125; cd "$2" || exit 125; exec sh -c "$3"'
-      : 'mount -t overlay overlay -o "$1" "$2" || exit 125; cd "$2" || exit 125; shift 2; exec "$@"';
+      ? 'mount -t overlay overlay -o "$1" "$2" && cd "$2" && : > "$3" || exit 125; shift 3; exec sh -c "$1"'
+      : 'mount -t overlay overlay -o "$1" "$2" && cd "$2" && : > "$3" || exit 125; shift 3; exec "$@"';
     const unshareArgs = command
-      ? ["-rm", "sh", "-c", wrapper, "_", mountOpts, mountDir, command]
-      : ["-rm", "sh", "-c", wrapper, "_", mountOpts, mountDir, ...argv.map(String)];
+      ? ["-rm", "sh", "-c", wrapper, "_", mountOpts, mountDir, mountMarker, command]
+      : ["-rm", "sh", "-c", wrapper, "_", mountOpts, mountDir, mountMarker, ...argv.map(String)];
+    const childEnv = env && typeof env === "object" ? { ...process.env, ...env } : process.env;
 
     const startedAt = performance.now();
     let stdout = "";
     let stderr = "";
     let exitCode = 0;
+    let timedOut = false;
 
     try {
       stdout = execFileSync("unshare", unshareArgs, {
@@ -395,12 +401,14 @@ export function runInCowOverlay({
         timeout: timeoutMs,
         maxBuffer: 16 * 1024 * 1024,
         stdio: ["ignore", "pipe", "pipe"],
+        env: childEnv,
       });
     } catch (error) {
       stdout = typeof error.stdout === "string" ? error.stdout : "";
       stderr = typeof error.stderr === "string" ? error.stderr : String(error.message ?? "");
-      exitCode = Number.isInteger(error.status) ? error.status : 1;
-      if (exitCode === 125) {
+      timedOut = error?.code === "ETIMEDOUT" || error?.killed === true;
+      exitCode = timedOut ? 124 : Number.isInteger(error.status) ? error.status : 1;
+      if (!existsSync(mountMarker)) {
         throw new Error(`overlayfs mount failed: ${stderr.trim()}`);
       }
     }
@@ -413,11 +421,13 @@ export function runInCowOverlay({
     keepOnReturn = Boolean(keepUpper);
     return {
       exitCode,
+      timedOut,
       stdout,
       stderr,
       execMs: Number(execMs.toFixed(3)),
       scanMs: Number(scanMs.toFixed(3)),
       delta,
+      mountDir,
       upperDir: keepOnReturn ? upperDir : null,
       sandboxDir: keepOnReturn ? sandboxDir : null,
     };

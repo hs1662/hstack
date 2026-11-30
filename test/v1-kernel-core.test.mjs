@@ -125,6 +125,15 @@ describe("v1 DR-01: HLC, O(delta) cursor, and Linux OverlayFS CoW", () => {
       // Unsafe overlay option delimiter in lowerDir must be rejected.
       assert.throws(() => runInCowOverlay({ lowerDir: `${lower},ro`, command: "true" }), RangeError);
 
+      // Inner command exiting with 125 must return exitCode 125 instead of throwing mount error, and env must pass through.
+      const res125 = runInCowOverlay({
+        lowerDir: lower,
+        command: 'printf "%s" "$HSTACK_TEST_ENV" && exit 125',
+        env: { HSTACK_TEST_ENV: "overlay-env-ok" },
+      });
+      assert.equal(res125.exitCode, 125);
+      assert.equal(res125.stdout, "overlay-env-ok");
+
       // Lower directory must remain 100% unmodified.
       assert.equal(readFileSync(join(lower, "keep.txt"), "utf8"), "original\n");
       assert.equal(existsSync(join(lower, "remove-me.txt")), true);
