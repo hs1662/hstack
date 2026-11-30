@@ -71,13 +71,17 @@ export async function measureGate({ argv, cwd, subjectDigest, env = process.env,
     };
   }
   const stdout = createHash("sha256"), stderr = createHash("sha256");
-  const tailChunks = [];
-  let tailBytes = 0;
+  let tailBuf = Buffer.alloc(0);
   const captureTail = bytes => {
-    if (tailBytes >= MAX_TELEMETRY_TAIL_BYTES) return;
-    const take = bytes.subarray(0, MAX_TELEMETRY_TAIL_BYTES - tailBytes);
-    tailChunks.push(take);
-    tailBytes += take.length;
+    if (!bytes || bytes.length === 0) return;
+    if (bytes.length >= MAX_TELEMETRY_TAIL_BYTES) {
+      tailBuf = Buffer.from(bytes.subarray(bytes.length - MAX_TELEMETRY_TAIL_BYTES));
+      return;
+    }
+    const combined = tailBuf.length > 0 ? Buffer.concat([tailBuf, bytes]) : Buffer.from(bytes);
+    tailBuf = combined.length > MAX_TELEMETRY_TAIL_BYTES
+      ? combined.subarray(combined.length - MAX_TELEMETRY_TAIL_BYTES)
+      : combined;
   };
   const child = spawn(argv[0], argv.slice(1), { env, cwd, shell: false, detached: true, stdio: ["ignore", "pipe", "pipe"] });
   child.stdout.on("data", bytes => { stdout.update(bytes); captureTail(bytes); });
@@ -96,7 +100,7 @@ export async function measureGate({ argv, cwd, subjectDigest, env = process.env,
       child.once("error", cause => reject(Object.assign(new Error("Could not start host verifier", { cause }), { code: "ERR_GATE_SPAWN" })));
       child.once("close", (code, sig) => resolve([code, sig]));
     });
-    const telemetry = exit !== 0 && tailChunks.length > 0 ? extractFailureTelemetry(Buffer.concat(tailChunks).toString("utf8")) : {};
+    const telemetry = exit !== 0 && tailBuf.length > 0 ? extractFailureTelemetry(tailBuf.toString("utf8")) : {};
     return { argv: [...argv], envDigest, subjectDigest, exit, exitCode: exit, signal, timedOut,
       durationMs: Math.round(performance.now() - started), stdoutDigest: stdout.digest("hex"), stderrDigest: stderr.digest("hex"),
       ...telemetry };

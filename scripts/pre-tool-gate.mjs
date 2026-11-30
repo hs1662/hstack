@@ -434,7 +434,8 @@ function handleWriteToolCircuitBreaker(toolCall, { cwd, transcriptPath, conversa
         proposed = baseline;
         for (const h of op.hunks) {
           if (typeof h.oldText === "string" && h.oldText.length > 0 && proposed.includes(h.oldText)) {
-            proposed = proposed.replace(h.oldText, typeof h.newText === "string" ? h.newText : "");
+            const rep = typeof h.newText === "string" ? h.newText : "";
+            proposed = h.replaceAll ? proposed.replaceAll(h.oldText, rep) : proposed.replace(h.oldText, rep);
           }
         }
       }

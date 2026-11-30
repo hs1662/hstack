@@ -361,27 +361,26 @@ export function scanOverlayUpper(upperDir, { lowerDir = null } = {}) {
   function isOpaqueDir(absPath) {
     if (process.platform !== "linux") return false;
     try {
-      const out = execFileSync("getfattr", ["--only-values", "-n", "trusted.overlay.opaque", absPath], {
-        encoding: "utf8",
-        timeout: 1000,
-        stdio: ["ignore", "pipe", "ignore"],
-      });
-      if (out.trim() === "y") return true;
+      const out = execFileSync(
+        "python3",
+        [
+          "-c",
+          "import os, sys\np = sys.argv[1]\nfor k in ('trusted.overlay.opaque', 'user.overlay.opaque'):\n    try:\n        if os.getxattr(p, k).strip() == b'y':\n            sys.stdout.write('y'); sys.exit(0)\n    except OSError:\n        pass",
+          absPath,
+        ],
+        {
+          encoding: "utf8",
+          timeout: 1500,
+          stdio: ["ignore", "pipe", "ignore"],
+        },
+      );
+      return out.trim() === "y";
     } catch {
+      return false;
     }
-    try {
-      const out = execFileSync("getfattr", ["--only-values", "-n", "user.overlay.opaque", absPath], {
-        encoding: "utf8",
-        timeout: 1000,
-        stdio: ["ignore", "pipe", "ignore"],
-      });
-      if (out.trim() === "y") return true;
-    } catch {
-    }
-    return false;
   }
 
-  function collectLowerDeleted(lowerSubDir, relPrefix, upperNames) {
+  function collectLowerDeleted(lowerSubDir, upperSubDir, relPrefix) {
     let lowerEntries;
     try {
       lowerEntries = readdirSync(lowerSubDir, { withFileTypes: true });
@@ -389,9 +388,28 @@ export function scanOverlayUpper(upperDir, { lowerDir = null } = {}) {
       return;
     }
     lowerEntries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    let upperMap = new Map();
+    if (upperSubDir) {
+      try {
+        for (const ue of readdirSync(upperSubDir, { withFileTypes: true })) {
+          upperMap.set(ue.name, ue);
+        }
+      } catch {
+      }
+    }
     for (const entry of lowerEntries) {
-      if (upperNames.has(entry.name)) continue;
       const rel = relPrefix ? posix.join(relPrefix, entry.name) : entry.name;
+      const lowerChild = join(lowerSubDir, entry.name);
+      const upperEntry = upperMap.get(entry.name);
+      const upperChild = upperEntry ? join(upperSubDir, entry.name) : null;
+      if (entry.isDirectory()) {
+        // Recurse so deleted contains only leaf files/symlinks, never directory paths.
+        collectLowerDeleted(lowerChild, upperEntry?.isDirectory() ? upperChild : null, rel);
+        continue;
+      }
+      if (upperEntry && !upperEntry.isDirectory()) {
+        continue;
+      }
       deleted.push(rel);
       entriesForMerkle.push(`D\0${rel}`);
     }
@@ -408,8 +426,7 @@ export function scanOverlayUpper(upperDir, { lowerDir = null } = {}) {
     dirents.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 
     if (relPrefix && lowerDir && isOpaqueDir(absDir)) {
-      const upperNames = new Set(dirents.map((d) => d.name));
-      collectLowerDeleted(join(lowerDir, relPrefix), relPrefix, upperNames);
+      collectLowerDeleted(join(lowerDir, relPrefix), absDir, relPrefix);
     }
 
     for (const dirent of dirents) {
@@ -558,7 +575,7 @@ export function runInCowOverlay({
 
     const execMs = performance.now() - startedAt;
     const scanStart = performance.now();
-    const delta = scanOverlayUpper(upperDir);
+    const delta = scanOverlayUpper(upperDir, { lowerDir });
     const scanMs = performance.now() - scanStart;
 
     keepOnReturn = Boolean(keepUpper);

@@ -485,7 +485,7 @@ export function runInCowSandbox({
 
     const execMs = performance.now() - execStart;
     const scanStart = performance.now();
-    const delta = scanOverlayUpper(upperDir);
+    const delta = scanOverlayUpper(upperDir, { lowerDir: realLower });
     const scanMs = performance.now() - scanStart;
     const totalMs = performance.now() - totalStart;
 
@@ -620,7 +620,7 @@ export async function runInCowSandboxAsync({
     }
 
     const scanStart = performance.now();
-    const delta = useOverlay ? scanOverlayUpper(upperDir) : scanSnapshotDiff(realLower, mountDir);
+    const delta = useOverlay ? scanOverlayUpper(upperDir, { lowerDir: realLower }) : scanSnapshotDiff(realLower, mountDir);
     const scanMs = performance.now() - scanStart;
     const totalMs = performance.now() - totalStart;
 
@@ -697,7 +697,7 @@ function assertNoSymlinkAncestors(baseReal, relPath) {
 export function applyOverlayDelta(upperDir, targetDir, { allowPaths = null, allowSymlinks = false } = {}) {
   const realUpper = realpathSync(upperDir);
   const realTarget = realpathSync(targetDir);
-  const delta = scanOverlayUpper(realUpper);
+  const delta = scanOverlayUpper(realUpper, { lowerDir: realTarget });
   const scopes = Array.isArray(allowPaths) ? allowPaths : null;
 
   const checkAllowed = (relPath) => {

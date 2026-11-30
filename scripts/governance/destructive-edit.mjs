@@ -163,7 +163,7 @@ export function normalizeWriteOperations(toolName, toolInput, cwd = "", gitRoot 
         : typeof args.replacement === "string"
           ? args.replacement
           : "";
-    return [{ targetPath: relPath, rawPath, hunks: [{ oldText: target, newText: replacement }], isFullOverwrite: false }];
+    return [{ targetPath: relPath, rawPath, hunks: [{ oldText: target, newText: replacement, replaceAll: true }], isFullOverwrite: false }];
   }
 
   if (toolName === "write_file" || toolName === "write_to_file") {
@@ -235,6 +235,7 @@ export function normalizeWriteOperations(toolName, toolInput, cwd = "", gitRoot 
         .map((h) => ({
           oldText: typeof h.target === "string" ? h.target : "",
           newText: typeof h.replacement === "string" ? h.replacement : "",
+          replaceAll: h.replaceAll === true,
         }));
       ops.push({ targetPath: relPath, rawPath, baseCwd, hunks, isFullOverwrite: false, isAppend: false });
     }

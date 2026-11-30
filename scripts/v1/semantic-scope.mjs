@@ -2,8 +2,9 @@
 // Control-Flow Dominator Circuit Breaker, and HMAC-signed diffDigest release tokens.
 import { execFileSync } from "node:child_process";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, posix } from "node:path";
+import { withSessionLock } from "../governance/handoff-store.mjs";
 
 const CRITICAL_EFFECTS = new Set(["schema", "lock"]);
 const ALLOWED_TOKEN_ISSUERS = new Set(["hstack-challenger", "user_vote", "human_sign_off"]);
@@ -1869,6 +1870,7 @@ export function analyzeDominatorCircuitBreaker({
   releaseToken = null,
   tokenSecret = null,
   usedTokenIds = null,
+  usedTokenStorePath = null,
   nowMs = Date.now(),
 } = {}) {
   const relPath = normalizeRelPath(targetPath);
@@ -1963,6 +1965,7 @@ export function analyzeDominatorCircuitBreaker({
       expectedDiffDigest: diffDigest,
       expectedTargetPath: relPath,
       usedTokenIds,
+      usedTokenStorePath,
       consume: true,
       nowMs,
     });
@@ -2043,7 +2046,19 @@ export function issueReleaseToken({
   return { ...payload, signature };
 }
 
+function assertNoSymlinkPath(targetPath) {
+  try {
+    if (lstatSync(targetPath).isSymbolicLink()) {
+      throw new Error(`refusing symlink token store: ${targetPath}`);
+    }
+  } catch (err) {
+    if (err?.code !== "ENOENT") throw err;
+  }
+}
+
 function loadPersistentUsedTokenIds(storePath) {
+  assertNoSymlinkPath(dirname(storePath));
+  assertNoSymlinkPath(storePath);
   if (!existsSync(storePath)) return new Set();
   const parsed = JSON.parse(readFileSync(storePath, "utf8"));
   if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.usedTokenIds)) {
@@ -2053,7 +2068,10 @@ function loadPersistentUsedTokenIds(storePath) {
 }
 
 function savePersistentUsedTokenIds(storePath, usedSet) {
-  mkdirSync(dirname(storePath), { recursive: true });
+  const dir = dirname(storePath);
+  mkdirSync(dir, { recursive: true });
+  assertNoSymlinkPath(dir);
+  assertNoSymlinkPath(storePath);
   const ids = [...usedSet].slice(-2048);
   const tmp = `${storePath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
   try {
@@ -2106,17 +2124,6 @@ export function verifyReleaseToken({
   if (token.expiresAt <= token.issuedAt || nowMs > token.expiresAt) {
     return { valid: false, reason: "expired" };
   }
-  let persistentUsed = null;
-  if (typeof usedTokenStorePath === "string" && usedTokenStorePath.trim().length > 0) {
-    try {
-      persistentUsed = loadPersistentUsedTokenIds(usedTokenStorePath);
-    } catch {
-      return { valid: false, reason: "token_store_unreadable" };
-    }
-    if (persistentUsed.has(token.tokenId)) {
-      return { valid: false, reason: "replayed_token" };
-    }
-  }
   const replayStore = usedTokenIds instanceof Set ? usedTokenIds : DEFAULT_USED_TOKEN_IDS;
   if (replayStore.has(token.tokenId)) {
     return { valid: false, reason: "replayed_token" };
@@ -2142,16 +2149,26 @@ export function verifyReleaseToken({
   if (token.targetPath !== normExpectedTarget) {
     return { valid: false, reason: "target_path_mismatch" };
   }
+  if (typeof usedTokenStorePath === "string" && usedTokenStorePath.trim().length > 0) {
+    try {
+      const storeResult = withSessionLock(usedTokenStorePath, () => {
+        const persistentUsed = loadPersistentUsedTokenIds(usedTokenStorePath);
+        if (persistentUsed.has(token.tokenId)) {
+          return { valid: false, reason: "replayed_token" };
+        }
+        if (consume) {
+          persistentUsed.add(token.tokenId);
+          savePersistentUsedTokenIds(usedTokenStorePath, persistentUsed);
+        }
+        return { valid: true, reason: "ok", issuer: token.issuer, tokenId: token.tokenId };
+      });
+      if (!storeResult.valid) return storeResult;
+    } catch {
+      return { valid: false, reason: "token_store_unreadable" };
+    }
+  }
   if (consume) {
     replayStore.add(token.tokenId);
-    if (persistentUsed && typeof usedTokenStorePath === "string" && usedTokenStorePath.trim().length > 0) {
-      persistentUsed.add(token.tokenId);
-      try {
-        savePersistentUsedTokenIds(usedTokenStorePath, persistentUsed);
-      } catch {
-        return { valid: false, reason: "token_store_unwritable" };
-      }
-    }
   }
   return { valid: true, reason: "ok", issuer: token.issuer, tokenId: token.tokenId };
 }
