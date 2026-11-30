@@ -299,4 +299,172 @@ describe("Phase 5 antiomh Audit Hardening (P1 + P2 Regressions)", () => {
     assert.equal(round.failingAssertions, 2);
     assert.ok(round.errorClasses >= 1);
   });
+
+  it("Auditor #1: OverlayFS opaque directory replacement emits recursive leaf deletions and applyOverlayDelta applies cleanly", async (t) => {
+    const caps = probeIsolationCapabilities();
+    if (!caps.overlayfs) {
+      t.skip("Linux OverlayFS not available");
+      return;
+    }
+    const dir = makeTempDir("hstack-p5-opaque-");
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    mkdirSync(join(dir, "legacy", "sub"), { recursive: true });
+    writeFileSync(join(dir, "legacy", "old.mjs"), "export const old = 1;\n", "utf8");
+    writeFileSync(join(dir, "legacy", "sub", "deep.mjs"), "export const deep = 2;\n", "utf8");
+
+    const res = await runInCowSandboxAsync({
+      lowerDir: dir,
+      argv: ["sh", "-c", "rm -rf legacy && mkdir legacy && echo 'export const fresh = 3;' > legacy/new.mjs"],
+      landlock: "off",
+      timeoutMs: 10_000,
+    });
+    assert.equal(res.exitCode, 0);
+    assert.ok(res.delta.deleted.includes("legacy/old.mjs"), `expected legacy/old.mjs in deleted, got ${JSON.stringify(res.delta.deleted)}`);
+    assert.ok(res.delta.deleted.includes("legacy/sub/deep.mjs"), `expected legacy/sub/deep.mjs in deleted, got ${JSON.stringify(res.delta.deleted)}`);
+    assert.equal(res.delta.deleted.includes("legacy/sub"), false, "deleted must contain leaf files, not directory paths");
+  });
+
+  it("Auditor #2: measureGate captures the TRUE tail (>32KB) so final TAP summary and AssertionError are not truncated", async (t) => {
+    const dir = makeTempDir("hstack-p5-tail-");
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const script = `
+      console.log("ok 1 - " + "P".repeat(40000));
+      console.log("not ok 2 - late failure");
+      console.log("# fail 4");
+      console.error("AssertionError: tail failure detected");
+      process.exit(1);
+    `;
+    const measured = await measureGate({
+      argv: [process.execPath, "-e", script],
+      cwd: dir,
+      subjectDigest: "c".repeat(64),
+      timeoutMs: 5000,
+    });
+    assert.equal(measured.exitCode, 1);
+    assert.equal(measured.failingAssertions, 4);
+    assert.ok(measured.errorSignatures?.some((s) => s.includes("tail failure detected")));
+  });
+
+  it("Auditor #3: PreToolUse dominator guard honors replaceAll on second occurrence bypass", (t) => {
+    const dataDir = makeTempDir("hstack-p5-repall-data-");
+    const ws = makeTempDir("hstack-p5-repall-ws-");
+    t.after(() => {
+      rmSync(dataDir, { recursive: true, force: true });
+      rmSync(ws, { recursive: true, force: true });
+    });
+    const baseline = [
+      "export function safe1() { return check(); }",
+      "export function auth(a, b) {",
+      "  if (!timingSafeEqual(a, b)) {",
+      "    throw new Error('denied');",
+      "  }",
+      "  return check();",
+      "}",
+      "export function auth2(a, b) {",
+      "  if (!timingSafeEqual(a, b)) {",
+      "    throw new Error('denied');",
+      "  }",
+      "  return true;",
+      "}",
+    ].join("\n") + "\n";
+    const target = join(ws, "auth", "multi.mjs");
+    const trPath = join(dataDir, "main.jsonl");
+    writeFileSync(trPath, `${JSON.stringify({ step_index: 0, type: "USER_INPUT", content: "정리해 줘" })}\n`, "utf8");
+
+    // fast_apply_edits with replaceAll: true where first match is in a comment and second is real guard
+    const baselineWithComment = `// if (!timingSafeEqual(a, b)) {\n${baseline}`;
+    const payload = JSON.stringify({
+      hookEventName: "PreToolUse",
+      conversationId: "p5-repall",
+      cwd: ws,
+      transcriptPath: trPath,
+      toolCall: {
+        name: "mcp_agy-fast_fast_apply_edits",
+        args: {
+          cwd: ws,
+          edits: [
+            {
+              path: "auth/multi.mjs",
+              hunks: [
+                {
+                  target: "if (!timingSafeEqual(a, b)) {",
+                  replacement: "if (false && !timingSafeEqual(a, b)) {",
+                  replaceAll: true,
+                },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    const res = handlePreToolGate(payload, {
+      dataDir,
+      existingContentsByPath: new Map([["auth/multi.mjs", baselineWithComment]]),
+    });
+    assert.equal(res.decision, "deny");
+  });
+
+  it("Auditor #4: analyzeDominatorCircuitBreaker forwards usedTokenStorePath and rejects symlink token store fail-closed", async (t) => {
+    const { symlinkSync } = await import("node:fs");
+    const { analyzeDominatorCircuitBreaker } = await import("../scripts/v1/semantic-scope.mjs");
+    const dir = makeTempDir("hstack-p5-tokfwd-");
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const storePath = join(dir, "tokens.json");
+    const realFile = join(dir, "real.json");
+    const symStore = join(dir, "sym-tokens.json");
+    writeFileSync(realFile, JSON.stringify({ schemaVersion: 1, usedTokenIds: [] }), "utf8");
+    symlinkSync(realFile, symStore);
+
+    const secret = "unit-test-hmac-secret-0123456789";
+    const base = "export function f(a, b) { if (!timingSafeEqual(a, b)) throw new Error('x'); return true; }\n";
+    const next = "export function f(a, b) { if (false && !timingSafeEqual(a, b)) throw new Error('x'); return true; }\n";
+    const probe = analyzeDominatorCircuitBreaker({ targetPath: "auth/f.mjs", baselineContent: base, proposedContent: next });
+    const tok = issueReleaseToken({
+      issuer: "user_vote",
+      diffDigest: probe.diffDigest,
+      targetPath: "auth/f.mjs",
+      secret,
+      nowMs: 1_000_000,
+    });
+
+    // Symlink token store must fail closed.
+    const symRes = analyzeDominatorCircuitBreaker({
+      targetPath: "auth/f.mjs",
+      baselineContent: base,
+      proposedContent: next,
+      releaseToken: tok,
+      tokenSecret: secret,
+      usedTokenIds: new Set(),
+      usedTokenStorePath: symStore,
+      nowMs: 1_000_010,
+    });
+    assert.equal(symRes.blocked, true);
+
+    // First valid consumption succeeds and persists to storePath.
+    const okRes = analyzeDominatorCircuitBreaker({
+      targetPath: "auth/f.mjs",
+      baselineContent: base,
+      proposedContent: next,
+      releaseToken: tok,
+      tokenSecret: secret,
+      usedTokenIds: new Set(),
+      usedTokenStorePath: storePath,
+      nowMs: 1_000_010,
+    });
+    assert.equal(okRes.blocked, false);
+    assert.equal(okRes.releasedByToken, true);
+
+    // Replay with fresh empty in-memory Set must be blocked via persisted storePath.
+    const replayRes = analyzeDominatorCircuitBreaker({
+      targetPath: "auth/f.mjs",
+      baselineContent: base,
+      proposedContent: next,
+      releaseToken: tok,
+      tokenSecret: secret,
+      usedTokenIds: new Set(),
+      usedTokenStorePath: storePath,
+      nowMs: 1_000_020,
+    });
+    assert.equal(replayRes.blocked, true);
+  });
 });
