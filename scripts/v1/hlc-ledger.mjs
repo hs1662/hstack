@@ -1,0 +1,373 @@
+// hstack v1.0 DR-01 Core: Hybrid Logical Clock (HLC), O(delta) incremental JSONL cursor,
+// and Linux unprivileged OverlayFS Copy-on-Write sandbox with direct upperdir Merkle diff.
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  closeSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  readSync,
+  rmSync,
+  statSync,
+} from "node:fs";
+import { release, tmpdir } from "node:os";
+import { join, posix } from "node:path";
+
+const SAFE_NODE_RE = /^[A-Za-z0-9._-]{1,64}$/;
+const DEFAULT_CHUNK_BYTES = 64 * 1024;
+const MAX_HLC_PT = 0xffffffffffff;
+const MAX_HLC_LC = 0xffffff;
+const UNSAFE_OVERLAY_PATH_RE = /[,:\0\r\n]/;
+
+function assertBoundedInt(value, name, max = Number.MAX_SAFE_INTEGER) {
+  if (!Number.isSafeInteger(value) || value < 0 || value > max) {
+    throw new RangeError(`${name} must be an integer in [0, ${max}]`);
+  }
+}
+
+function assertWallMs(wallMs) {
+  if (typeof wallMs !== "number" || !Number.isFinite(wallMs) || wallMs < 0) {
+    throw new RangeError("wallMs must be a finite non-negative number");
+  }
+  const truncated = Math.trunc(wallMs);
+  assertBoundedInt(truncated, "wallMs", MAX_HLC_PT);
+  return truncated;
+}
+
+export function createHlc(nodeId = "main", nowMs = () => Date.now()) {
+  if (typeof nodeId !== "string" || !SAFE_NODE_RE.test(nodeId)) {
+    throw new RangeError("nodeId must match /^[A-Za-z0-9._-]{1,64}$/");
+  }
+  const initialPt = typeof nowMs === "function" ? assertWallMs(nowMs()) : 0;
+  return { pt: initialPt, lc: 0, node: nodeId };
+}
+
+export function tickHlc(state, wallMs = Date.now()) {
+  const ptPrev = state.pt;
+  const wall = assertWallMs(wallMs);
+  const pt = Math.max(ptPrev, wall);
+  const lc = pt === ptPrev ? state.lc + 1 : 0;
+  assertBoundedInt(lc, "lc", MAX_HLC_LC);
+  return { pt, lc, node: state.node };
+}
+
+// Kulkarni-Demirbas HLC merge rule: monotonic physical upper bound + logical tie-break.
+export function receiveHlc(state, remote, wallMs = Date.now()) {
+  const wall = assertWallMs(wallMs);
+  assertBoundedInt(remote?.pt, "remote.pt", MAX_HLC_PT);
+  assertBoundedInt(remote?.lc, "remote.lc", MAX_HLC_LC);
+  const pt = Math.max(state.pt, remote.pt, wall);
+  let lc;
+  if (pt === state.pt && pt === remote.pt) {
+    lc = Math.max(state.lc, remote.lc) + 1;
+  } else if (pt === state.pt) {
+    lc = state.lc + 1;
+  } else if (pt === remote.pt) {
+    lc = remote.lc + 1;
+  } else {
+    lc = 0;
+  }
+  assertBoundedInt(lc, "lc", MAX_HLC_LC);
+  return { pt, lc, node: state.node };
+}
+
+export function compareHlc(a, b) {
+  if (a.pt !== b.pt) return a.pt < b.pt ? -1 : 1;
+  if (a.lc !== b.lc) return a.lc < b.lc ? -1 : 1;
+  if (a.node !== b.node) return a.node < b.node ? -1 : 1;
+  return 0;
+}
+
+export function formatHlc(ts) {
+  assertBoundedInt(ts.pt, "pt", MAX_HLC_PT);
+  assertBoundedInt(ts.lc, "lc", MAX_HLC_LC);
+  if (typeof ts.node !== "string" || !SAFE_NODE_RE.test(ts.node)) {
+    throw new RangeError("invalid HLC node");
+  }
+  const ptHex = ts.pt.toString(16).padStart(12, "0");
+  const lcHex = ts.lc.toString(16).padStart(6, "0");
+  return `${ptHex}-${lcHex}-${ts.node}`;
+}
+
+export function parseHlc(str) {
+  const match = /^([0-9a-f]{12})-([0-9a-f]{6})-([A-Za-z0-9._-]{1,64})$/.exec(str);
+  if (!match) throw new RangeError(`invalid HLC string: ${str}`);
+  return {
+    pt: Number.parseInt(match[1], 16),
+    lc: Number.parseInt(match[2], 16),
+    node: match[3],
+  };
+}
+
+// O(delta) JSONL byte-offset reader: only reads newly appended complete lines since cursor.offset.
+export function readIncrementalJsonl(filePath, cursorState = null) {
+  const prev = cursorState ?? { offset: 0, inode: null, lineCount: 0 };
+  let st;
+  try {
+    st = statSync(filePath);
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      return {
+        records: [],
+        cursor: { offset: 0, inode: null, lineCount: 0 },
+        bytesRead: 0,
+        reset: prev.offset > 0,
+      };
+    }
+    throw error;
+  }
+
+  const currentInode = Number(st.ino);
+  const reset =
+    (prev.inode !== null && prev.inode !== currentInode) ||
+    st.size < prev.offset;
+  const startOffset = reset ? 0 : prev.offset;
+  let lineCount = reset ? 0 : prev.lineCount;
+
+  const deltaBytes = st.size - startOffset;
+  if (deltaBytes <= 0) {
+    return {
+      records: [],
+      cursor: { offset: startOffset, inode: currentInode, lineCount },
+      bytesRead: 0,
+      reset,
+    };
+  }
+
+  const buf = Buffer.allocUnsafe(deltaBytes);
+  const fd = openSync(filePath, "r");
+  let totalRead = 0;
+  try {
+    while (totalRead < deltaBytes) {
+      const n = readSync(
+        fd,
+        buf,
+        totalRead,
+        Math.min(DEFAULT_CHUNK_BYTES, deltaBytes - totalRead),
+        startOffset + totalRead,
+      );
+      if (n <= 0) break;
+      totalRead += n;
+    }
+  } finally {
+    closeSync(fd);
+  }
+
+  const slice = totalRead === deltaBytes ? buf : buf.subarray(0, totalRead);
+  const lastNewline = slice.lastIndexOf(0x0a);
+  if (lastNewline === -1) {
+    return {
+      records: [],
+      cursor: { offset: startOffset, inode: currentInode, lineCount },
+      bytesRead: 0,
+      reset,
+    };
+  }
+
+  const consumedBytes = lastNewline + 1;
+  const completeText = slice.subarray(0, lastNewline).toString("utf8");
+  const lines = completeText.split("\n");
+  const records = [];
+  for (const raw of lines) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    try {
+      records.push(JSON.parse(trimmed));
+      lineCount += 1;
+    } catch {
+      // Skip malformed line while preserving strict offset advance.
+    }
+  }
+
+  return {
+    records,
+    cursor: {
+      offset: startOffset + consumedBytes,
+      inode: currentInode,
+      lineCount,
+    },
+    bytesRead: consumedBytes,
+    reset,
+  };
+}
+
+// Scans only the OverlayFS upperdir: O(delta_changed) instead of O(total_repo_files).
+export function scanOverlayUpper(upperDir) {
+  const modified = [];
+  const deleted = [];
+  const entriesForMerkle = [];
+
+  function walk(absDir, relPrefix) {
+    let dirents;
+    try {
+      dirents = readdirSync(absDir, { withFileTypes: true });
+    } catch (error) {
+      if (error.code === "ENOENT") return;
+      throw error;
+    }
+    dirents.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+
+    for (const dirent of dirents) {
+      const absPath = join(absDir, dirent.name);
+      const relPath = relPrefix ? posix.join(relPrefix, dirent.name) : dirent.name;
+      const st = lstatSync(absPath);
+
+      // Kernel OverlayFS marks deletions in upperdir as 0/0 character device whiteouts.
+      if (st.isCharacterDevice() && st.rdev === 0) {
+        deleted.push(relPath);
+        entriesForMerkle.push(`D\0${relPath}`);
+        continue;
+      }
+      if (st.isDirectory()) {
+        walk(absPath, relPath);
+        continue;
+      }
+      if (st.isSymbolicLink()) {
+        const target = readlinkSync(absPath);
+        const digest = createHash("sha256").update(`L\0${relPath}\0${target}`).digest("hex");
+        modified.push({ path: relPath, kind: "symlink", target, size: st.size, sha256: digest });
+        entriesForMerkle.push(`L\0${relPath}\0${digest}`);
+        continue;
+      }
+      if (st.isFile()) {
+        const content = readFileSync(absPath);
+        const digest = createHash("sha256").update(content).digest("hex");
+        modified.push({ path: relPath, kind: "file", size: st.size, sha256: digest });
+        entriesForMerkle.push(`F\0${relPath}\0${st.mode & 0o777}\0${digest}`);
+      }
+    }
+  }
+
+  walk(upperDir, "");
+  const merkleDigest = createHash("sha256")
+    .update(entriesForMerkle.join("\n"))
+    .digest("hex");
+
+  return {
+    modified,
+    deleted,
+    changedCount: modified.length + deleted.length,
+    merkleDigest,
+  };
+}
+
+function shellQuote(arg) {
+  return `'${String(arg).replaceAll("'", "'\\''")}'`;
+}
+
+export function probeCowSupport() {
+  if (process.platform !== "linux") {
+    return { supported: false, kernel: `${process.platform} ${release()}`, reason: "non_linux" };
+  }
+  const probeDir = mkdtempSync(join(tmpdir(), "hstack-v1-cow-probe-"));
+  try {
+    const lower = join(probeDir, "l");
+    const upper = join(probeDir, "u");
+    const work = join(probeDir, "w");
+    const mnt = join(probeDir, "m");
+    for (const dir of [lower, upper, work, mnt]) mkdirSync(dir);
+    const script = `mount -t overlay overlay -o lowerdir=${shellQuote(lower)},upperdir=${shellQuote(upper)},workdir=${shellQuote(work)} ${shellQuote(mnt)}`;
+    execFileSync("unshare", ["-rm", "sh", "-c", script], {
+      encoding: "utf8",
+      timeout: 5000,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    return { supported: true, kernel: `linux ${release()}`, reason: "ok" };
+  } catch (error) {
+    return {
+      supported: false,
+      kernel: `linux ${release()}`,
+      reason: String(error.stderr || error.message || "probe_failed").trim().slice(0, 160),
+    };
+  } finally {
+    rmSync(probeDir, { recursive: true, force: true });
+  }
+}
+
+export function runInCowOverlay({
+  lowerDir,
+  command = null,
+  argv = null,
+  timeoutMs = 30_000,
+  keepUpper = false,
+} = {}) {
+  if (!lowerDir || typeof lowerDir !== "string" || UNSAFE_OVERLAY_PATH_RE.test(lowerDir)) {
+    throw new RangeError("lowerDir must be a valid path without overlay option delimiters (, : NUL CR LF)");
+  }
+  if (!statSync(lowerDir).isDirectory()) {
+    throw new RangeError("lowerDir must be an existing directory");
+  }
+  if (!command && (!Array.isArray(argv) || argv.length === 0)) {
+    throw new TypeError("command or non-empty argv is required");
+  }
+
+  const sandboxDir = mkdtempSync(join(tmpdir(), "hstack-v1-cow-"));
+  let keepOnReturn = false;
+  try {
+    const upperDir = join(sandboxDir, "upper");
+    const workDir = join(sandboxDir, "work");
+    const mountDir = join(sandboxDir, "mnt");
+    for (const dir of [upperDir, workDir, mountDir]) {
+      if (UNSAFE_OVERLAY_PATH_RE.test(dir)) {
+        throw new RangeError("temporary sandbox path contains unsafe overlay option delimiter");
+      }
+      mkdirSync(dir);
+    }
+
+    const mountOpts = `lowerdir=${lowerDir},upperdir=${upperDir},workdir=${workDir}`;
+    // Keep mount strictly separate from inner command via positional args so ';' or '||' in command cannot interfere.
+    const wrapper = command
+      ? 'mount -t overlay overlay -o "$1" "$2" || exit 125; cd "$2" || exit 125; exec sh -c "$3"'
+      : 'mount -t overlay overlay -o "$1" "$2" || exit 125; cd "$2" || exit 125; shift 2; exec "$@"';
+    const unshareArgs = command
+      ? ["-rm", "sh", "-c", wrapper, "_", mountOpts, mountDir, command]
+      : ["-rm", "sh", "-c", wrapper, "_", mountOpts, mountDir, ...argv.map(String)];
+
+    const startedAt = performance.now();
+    let stdout = "";
+    let stderr = "";
+    let exitCode = 0;
+
+    try {
+      stdout = execFileSync("unshare", unshareArgs, {
+        encoding: "utf8",
+        timeout: timeoutMs,
+        maxBuffer: 16 * 1024 * 1024,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    } catch (error) {
+      stdout = typeof error.stdout === "string" ? error.stdout : "";
+      stderr = typeof error.stderr === "string" ? error.stderr : String(error.message ?? "");
+      exitCode = Number.isInteger(error.status) ? error.status : 1;
+      if (exitCode === 125) {
+        throw new Error(`overlayfs mount failed: ${stderr.trim()}`);
+      }
+    }
+
+    const execMs = performance.now() - startedAt;
+    const scanStart = performance.now();
+    const delta = scanOverlayUpper(upperDir);
+    const scanMs = performance.now() - scanStart;
+
+    keepOnReturn = Boolean(keepUpper);
+    return {
+      exitCode,
+      stdout,
+      stderr,
+      execMs: Number(execMs.toFixed(3)),
+      scanMs: Number(scanMs.toFixed(3)),
+      delta,
+      upperDir: keepOnReturn ? upperDir : null,
+      sandboxDir: keepOnReturn ? sandboxDir : null,
+    };
+  } finally {
+    if (!keepOnReturn) {
+      rmSync(sandboxDir, { recursive: true, force: true });
+    }
+  }
+}
