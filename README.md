@@ -360,7 +360,24 @@ node ./test/verify-live.mjs --models gemini-4-neon-xhigh
 
 `test/verify-live.mjs` executes each scenario in an isolated temporary `HOME` and app-data directory so global plugins cannot interfere and cleans up temporary logs on exit.
 
-### Measured baseline and release notes (v0.5.1)
+### Measured baseline and release notes (v1.0.0)
+
+These numbers were measured at `v1.0.0` on `fix/audit-findings` with Node `22.23.5` and Linux `6.8.0` (expanded from `v0.6.0` and `v0.5.1`).
+
+- Tiered unit, integration, and fault suites (`test/tiers.mjs`):
+	- `fast` (`env -u PLUGIN_DATA -u PLUGIN_ROOT node test/tiers.mjs fast`): **606 pass / 0 fail / 0 cancelled** (48 files, 49 suites), including formal TLA+/BFS model checks (`test/v1-phase5-formal.test.mjs`) and Phase 5 audit hardening regressions (`test/v1-phase5-audit-hardening.test.mjs`). `ham-graph-repair.test.mjs` moved to `full`-only for deterministic `< 30s` fast-tier latency.
+	- `full` (`env -u PLUGIN_DATA -u PLUGIN_ROOT node test/tiers.mjs full`): **1,595 pass / 0 fail / 0 cancelled** (91 files, 188 suites), covering DR-01~DR-05 cybernetic proof kernel, HLC incremental cursors, CoW/Landlock isolation, semantic scope & dominator circuit breaker, V8 coverage & micro-mutation oracle, Bayesian noisy group-testing integrator, vector Lyapunov convergence, homeostasis/antigen/bandit self-regulation, dual-host hooks, and `hstack:graph` v2.1.
+	- `fault` (`env -u PLUGIN_DATA -u PLUGIN_ROOT node test/tiers.mjs fault`): **95 pass / 0 fail / 0 cancelled** (9 files), including SIGKILL injection, pending-publication `amend` regressions, stale `.lock` recovery, concurrent process claims, and 64-shard lossless fan-in.
+- TLA+ formal model check (`docs/formal/HstackV1Kernel.tla`, `docs/formal/HstackV1Kernel.cfg`): official SANY + TLC2 v2.19 exhaustive BFS verified **376,517 generated / 42,900 distinct states** (depth 28) across all 9 safety invariants (`TypeOK`, `WorktreeSlotBound`, `NoOrphanedConflictWorktree`, `LandedNeverExceedsAccepted`, `MergeDepthBounded`, `CircuitBreakerEnforced`, `Tier1RequiresPostWriteAudit`, `Tier3RequiresLandedTip`, `PinnedSnapshotSurvivesClear`) and `NoDeadlock` with **0 errors**.
+- Strict manifest validation (both hosts): `agy plugin validate --strict --json .` exits `0` with `"findings": []` and `components: { agents: 3, hooks: 1, mcpServers: 1, rules: 1, sidecars: 0, skills: 4 }`. `claude plugin validate --strict --json .` exits `0` with `"success": true`, `0` errors, `0` warnings, `0` directory findings, and `0` advice.
+- Dual-host live probe symmetry (`L1`–`L4`):
+	- Antigravity CLI (`test/verify-live.mjs`, `gemini-4-neon-xhigh`): `L1-golden-path`, `L2-unverified-reject-recovery`, `L3-bypass-stop-recovery`, `L4-readonly-frictionless` **4/4 pass** (`drifted: 0`, `error: 0`, `hookcallerPanics: 0`, `version: "1.0.0"`).
+	- Claude Code (`claude 2.1.332`, `node scripts/setup.mjs doctor --live --json`): `exitCode: 0`, **`D1`–`D4`, `D6`–`D11`, and `L1`–`L4` all `pass`** (`D5` `unknown` only when no recent transcript contains a `<task-notification` sample; live `L3` verified task-notification parsing directly).
+- Cross-family & independent audits:
+	- `antiomh` cross-family council audit (`anthropic` `claude-opus-5-5` + `google` `gemini-4-neon-high`, `readonly_ok: true`, `P0: 0, P1: 1, P2: 9`): remediated the P1 stateful circuit-breaker bypass and 8 P2 hardening items (dominator hook wiring, `CLAUDE_PLUGIN_DATA` antigen routing, `maxDeltaBytes` cap, skipped `GENERIC` `resultOrdinal` parity, outside-workspace wildcard isolation, Landlock ABI>=2/3 `REFER`/`TRUNCATE`, persistent locked release-token store, and true-tail gate failure telemetry) with stacked regression tests.
+	- Read-only `hstack-auditor` final audit (`ad02448..d8cc8ba`): returned **`[감사 판정: 통과]`** after remediating 4 first-pass findings.
+
+### Earlier baseline and release notes (v0.5.1)
 
 These numbers were measured at `v0.5.1` on `main` with Node `22.23.5` (expanded from the `v0.5.0` baseline of 166 suites / 1,299 tests, `v0.4.0` 166 suites / 1,280 tests, `v0.3.0` 162 suites / 1,136 tests, and `v0.2.0` 153 suites / 817 tests).
 

@@ -1,6 +1,6 @@
 # RFC 0002: hstack v1.0 사이버네틱 증명 커널 마스터 청사진
 
-- 상태: 1차 실증 기준선 반영 정식 설계 초안
+- 상태: v1.0.0 정식 구현·TLA+ 형식 검증·이종 모델 감사·출하 준비 완료 (Phase 0~5 전 단계 완료)
 - 기준선: `hstack` v0.6.0 (`scripts/**/*.mjs` 총 26,666줄), 브랜치 `fix/audit-findings`
 - 실측 환경: Linux `6.8.0-151-generic` (x86_64), Node `v22.23.5`, `git`, `/usr/bin/bwrap`, `/usr/bin/unshare`, 커널 LSM `lockdown,capability,landlock,yama,apparmor`
 - 작성일: 2026-11-30
@@ -124,8 +124,8 @@ flowchart TD
 | 단계 | 목표 | 핵심 산출물 | 정량 완료 게이트 |
 | :--- | :--- | :--- | :--- |
 | **Phase 0** (완료) | 기준선 실측·비전 확립·핵심 3대 코어 실증 | RFC 0002·0003, `scripts/v1/` 3대 코어, 5대 대결 벤치마크, `test/v1-kernel-core.test.mjs` | 단위 테스트 0 fail, 5대 벤치마크 전 축 우위 실증 |
-| **Phase 1** | v0.6.0 치명 결함 청산 + `L0` 단일 원장 통합 | 증분 커서 훅 전환, `held_conflict` 워크트리 자동 해제, Tier 3 `run.landed` 검증, `setup`/`probes` 경로 통일, Claude `PostToolUse` 실시간 삽질 감지 | `test/tiers.mjs fast` 전체 0 fail & 0 cancelled, 훅 P99 $\le 5\text{ ms}$ |
-| **Phase 2** | `DR-02` + `DR-04` 프로토타입 구현 및 적대적 검증 | 의미론적 스코프 추출기, 지배자 서킷브레이커 + 상태 해제 토큰, `NODE_V8_COVERAGE` + OverlayFS 1초 미만 국소 변이 탐침, 실행 가능 반례 영수증 | 적대적 백도어·테스트 약화 20종 탐지율 $\ge 95\%$, 추가 지연 $\le 1\text{ s}$ |
-| **Phase 3** | `DR-01` CoW 샌드박스 + `DR-03` 통합기 엔진 본체 결합 | `unshare`+`overlayfs`+`landlock` 턴 격리 런타임, `integrator.mjs` 베이지안 군집검사 교체, `converge.mjs` 벡터 리아푸노프·`co_design_merge` 결합 | 2,000파일 저장소 격리·차분 `< 50 ms`, 10% 잡음 통합 정확도 $\ge 90\%$ |
-| **Phase 4** | `DR-05` 항상성·면역·밴딧 + 쌍 비교 실측 보정 | 단일 유니코드 스크립트 가드 전면 교체, 항원 저장소 연동, 맥락적 밴딧 티어링, 실제 코딩 작업 10쌍 이상 실측 캘리브레이션 | 실전 코딩 10쌍 비교에서 총 시간·토큰·결함률 통계적 유의 개선 |
-| **Phase 5** | v1.0 통합 하드닝·형식 검증·이중 호스트 릴리즈 | TLA+ 상태 머신 불변식 모델체크, Agy·Claude 양 호스트 라이브 탐침(`L1~L4`) 대칭 통과, v1.0 정식 매니페스트·문서 출하 | `fast`/`full`/`fault` 전 계층 0 fail, 양 호스트 엄격 검증 0 findings |
+| **Phase 1** (완료) | v0.6.0 치명 결함 청산 + `L0` 단일 원장 통합 | 증분 커서 훅 전환, `held_conflict` 워크트리 자동 해제, Tier 3 `run.landed` 검증, `setup`/`probes` 경로 통일, Claude `PostToolUse` 실시간 삽질 감지 (`03553bc`) | `test/tiers.mjs fast` 전체 0 fail & 0 cancelled, 훅 P99 $\le 5\text{ ms}$ |
+| **Phase 2** (완료) | `DR-02` + `DR-04` 프로토타입 구현 및 적대적 검증 | 의미론적 스코프 추출기, 지배자 서킷브레이커 + 상태 해제 토큰, `NODE_V8_COVERAGE` + OverlayFS 1초 미만 국소 변이 탐침, 실행 가능 반례 영수증 (`6d4df24`) | 적대적 20종 탐지율 100%, 오탐 0%, DR-04 중앙값 126.89 ms |
+| **Phase 3** (완료) | `DR-01` CoW 샌드박스 + `DR-03` 통합기 엔진 본체 결합 | `unshare`+`overlayfs`+`landlock` 턴 격리 런타임, `integrator.mjs` 베이지안 군집검사 교체, `converge.mjs` 벡터 리아푸노프·`co_design_merge` 결합 (`f92218d`) | 게이트 75% 절감, 수렴 4/4(100%), Landlock 강제 격리 실측 |
+| **Phase 4** (완료) | `DR-05` 항상성·면역·밴딧 + 쌍 비교 실측 보정 | 단일 유니코드 스크립트 가드 전면 교체, 항원 저장소 연동, 맥락적 밴딧 티어링, 실전 코딩 작업 10쌍 비교 실측 보정 (`ad02448`) | `benchmark-phase4.mjs` 전 축 `allPass: true` (시간·바이트·결함률 통계적 유의 개선) |
+| **Phase 5** (완료) | v1.0 통합 하드닝·형식 검증·이중 호스트 릴리즈 | `docs/formal/HstackV1Kernel.tla` TLC2 42,900 상태 0 error, Agy·Claude `L1~L4` 대칭 4/4 pass + `D3`/`D4` pass, `antiomh` 이종 모델 감사(P0 0건·P1/P2 전량 수리) 및 `hstack-auditor` 최종 통과, v1.0.0 매니페스트·문서 출하 (`d8cc8ba`) | `fast` 606 / `full` 1,595 / `fault` 95 전 계층 0 fail & 0 cancelled, 양 호스트 엄격 검증 0 findings & 0 advice |

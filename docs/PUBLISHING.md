@@ -2,7 +2,7 @@
 
 Return to the [English README](../README.md) or [Korean README](../README.ko.md) for plugin architecture and usage details.
 
-Use this guide to verify the repository before a release, push tags to GitHub, and submit updates to the Antigravity Marketplace. Patch release `0.5.1` stabilizes the `fast` test tier, refuses a patch that would invalidate a member of a pending publication (`ERR_NOT_READY`), and moves derived member op IDs under the reserved `@hstack-worktree/` prefix. Release `0.5.0` added **M3: `hstack:graph` v2.1** (opt-in AIMD batch integration with `policy.integration.Bmax: 4` and `K=5`, chained-merge prefix bisection, `ERR_BATCH_INTERACTION` interaction holds, and dependency-closed `ddmin`) on top of M2 `hstack:graph` v2.0 (engine-isolated v2 write worktrees, private-index sealer, single Git wrapper, `merge-tree` `B=1` two-phase CAS integrator with stale `.lock` reclamation, `land` 4 modes with ignored-overlap protection, `release`, `gc --scope git`, incremental WAL root tracing, and 3-tier `tiers.mjs` tests) alongside the existing Korean guard, completion gate, preflight challenge, snapshot handoff surface, and `hstack:graph` v1 core. Run every check in the pre-publish checklist before tagging or pushing.
+Use this guide to verify the repository before a release, push tags to GitHub, and submit updates to the Antigravity Marketplace. Major release `1.0.0` ships the **hstack v1.0 Cybernetic Proof Kernel** (DR-01 HLC incremental ledger & CoW/Landlock isolation, DR-02 semantic scope & stateful dominator circuit breaker, DR-03 Bayesian noisy group-testing integrator & vector Lyapunov convergence, DR-04 V8 coverage & micro-mutation oracle, DR-05 unified Unicode homeostasis guard / persistent antigen memory / contextual bandit, and TLA+ formally verified state invariants in `docs/formal/HstackV1Kernel.tla`) on top of dual-host support and `hstack:graph` v2.1. Run every check in the pre-publish checklist before tagging or pushing.
 
 ## Bundled components
 
@@ -30,7 +30,7 @@ Dual-host, graph v2.1, and v1.0 cybernetic kernel components (`1.0.0`):
 
 Run every required check from the repository root before you push `main` or a release tag.
 
-1. Run the 3-tier test suite (`v0.5.1` baseline: `fast` 354 pass, `full` 1,302 pass across 166 suites, `fault` 79 pass including 64-shard engine checks; previous `v0.5.0` baseline: `fast` 356 pass, `full` 1,299 pass across 166 suites, `fault` 77 pass).
+1. Run the 3-tier test suite (`v1.0.0` baseline: `fast` 606 pass / 0 fail across 48 files, `full` 1,595 pass / 0 fail across 91 files / 188 suites, `fault` 95 pass / 0 fail across 9 files including 64-shard engine checks; TLA+ TLC2 v2.19: 376,517 generated / 42,900 distinct states, 9 invariants + NoDeadlock, 0 errors).
 
    ```sh
    env -u PLUGIN_DATA -u PLUGIN_ROOT node test/tiers.mjs fast

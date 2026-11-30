@@ -360,7 +360,24 @@ node ./test/verify-live.mjs --models gemini-4-neon-xhigh
 
 `test/verify-live.mjs`는 전역 플러그인 간섭을 차단하기 위해 격리된 임시 `HOME`과 앱 데이터 디렉터리에서 실행되며 종료 시 임시 로그를 자동 정리합니다.
 
-### 실측 기준선 및 릴리즈 노트 (v0.5.1)
+### 실측 기준선 및 릴리즈 노트 (v1.0.0)
+
+아래 수치는 `v1.0.0` (`fix/audit-findings`) 기준선에서 Node `22.23.5`, Linux `6.8.0` 환경으로 실측한 결과입니다.
+
+- 3계층 단위·통합·장애 테스트(`test/tiers.mjs`):
+	- `fast` (`env -u PLUGIN_DATA -u PLUGIN_ROOT node test/tiers.mjs fast`): **606 pass / 0 fail / 0 cancelled** (48개 파일, 49개 스위트). TLA+/BFS 형식 검증(`test/v1-phase5-formal.test.mjs`)과 Phase 5 감사 하드닝 회귀(`test/v1-phase5-audit-hardening.test.mjs`)를 포함하며, 실엔진 통합 테스트 `ham-graph-repair.test.mjs`는 `full` 전용으로 분리해 30초 제한 내 결정론적 통과를 보장합니다.
+	- `full` (`env -u PLUGIN_DATA -u PLUGIN_ROOT node test/tiers.mjs full`): **1,595 pass / 0 fail / 0 cancelled** (91개 파일, 188개 스위트). DR-01~DR-05 사이버네틱 증명 커널, HLC 증분 커서, CoW/Landlock 격리, 의미론적 스코프·지배자 서킷브레이커, V8 커버리지·국소 변이 오라클, 베이지안 잡음 군집검사 통합기, 벡터 리아푸노프 수렴기, 항상성·항원 기억·맥락적 밴딧, 이중 호스트 훅, `hstack:graph` v2.1 전체를 검증합니다.
+	- `fault` (`env -u PLUGIN_DATA -u PLUGIN_ROOT node test/tiers.mjs fault`): **95 pass / 0 fail / 0 cancelled** (9개 파일). SIGKILL 주입, 게시 대기 중 `amend` 회귀, stale `.lock` 복구, 동시 프로세스 claim, 64샤드 무손실 팬인을 포함합니다.
+- 공식 TLA+ 정형 모델체크(`docs/formal/HstackV1Kernel.tla`, `docs/formal/HstackV1Kernel.cfg`): SANY + TLC2 v2.19 전수 BFS 탐색에서 **376,517개 상태 생성 / 42,900개 고유 상태**(탐색 깊이 28), 9개 안전 불변식(`TypeOK`, `WorktreeSlotBound`, `NoOrphanedConflictWorktree`, `LandedNeverExceedsAccepted`, `MergeDepthBounded`, `CircuitBreakerEnforced`, `Tier1RequiresPostWriteAudit`, `Tier3RequiresLandedTip`, `PinnedSnapshotSurvivesClear`) 및 무교착(`NoDeadlock`) **오류 0건** 통과.
+- 양 호스트 엄격 플러그인 검증: `agy plugin validate --strict --json .` 종료 코드 `0`, `"findings": []`, `components: { agents: 3, hooks: 1, mcpServers: 1, rules: 1, sidecars: 0, skills: 4 }`. `claude plugin validate --strict --json .` 종료 코드 `0`, `"success": true`, 오류·경고·디렉터리 지적·권고 각 `0`건.
+- 양 호스트 라이브 탐침(`L1`~`L4`) 대칭 통과:
+	- Antigravity CLI(`test/verify-live.mjs`, `gemini-4-neon-xhigh`): `L1-golden-path`, `L2-unverified-reject-recovery`, `L3-bypass-stop-recovery`, `L4-readonly-frictionless` **4/4 pass**(`drifted: 0`, `error: 0`, `hookcallerPanics: 0`, 버전 `1.0.0`).
+	- Claude Code(`claude 2.1.332`, `node scripts/setup.mjs doctor --live --json`): `exitCode: 0`, **`D1`~`D4`, `D6`~`D11`, `L1`~`L4` 전원 `pass`**(`D5`는 최근 전사 표본 부재 시 `unknown`, 실제 작업 알림 파싱은 라이브 `L3`에서 통과 확인).
+- 이종 모델 위원회 및 독립 감사:
+	- `antiomh` 이종 모델 위원회 감사(`anthropic` `claude-opus-5-5` + `google` `gemini-4-neon-high`, `readonly_ok: true`, `P0: 0, P1: 1, P2: 9`): P1 상태적 서킷브레이커 재시도 우회 1건과 핵심 P2 8건(지배자 훅 결합, `CLAUDE_PLUGIN_DATA` 항원 라우팅, `maxDeltaBytes` 상한, 스킵 `GENERIC` `resultOrdinal` 정합, 워크스페이스 밖 와일드카드 격리, Landlock ABI>=2/3 `REFER`/`TRUNCATE`, 락·심볼릭링크 보호 영속 토큰 저장소, 32KB 진정한 tail 게이트 텔레메트리)을 회귀 테스트 커밋 적층으로 전량 수리했습니다.
+	- 읽기 전용 `hstack-auditor` 최종 독립 감사(`ad02448..d8cc8ba`): 1차 반려 4건 수리 후 2차 감사에서 **`[감사 판정: 통과]`**를 획득했습니다.
+
+### 이전 실측 기준선 및 릴리즈 노트 (v0.5.1)
 
 아래 수치는 `v0.5.1` `main` 기준선에서 Node `22.23.5`로 실측한 결과입니다(기존 `v0.5.0` 166 스위트 / 1,299 테스트, `v0.4.0` 166 스위트 / 1,280 테스트, `v0.3.0` 162 스위트 / 1,136 테스트, `v0.2.0` 153 스위트 / 817 테스트에서 확장).
 
