@@ -41,11 +41,33 @@ export async function readPlanRun(plan, { withLanding = false } = {}) {
     throw new Error("이 계획의 v2 Run을 찾지 못했습니다.");
   }
   const expected = compileGraph(toGraphSpec(plan.quark)).nodes;
+  const expectedById = new Map(expected.map(u => [u.id, u]));
+  const expandedDepLogicalIds = node =>
+    [...new Set(node.dependsOn.flatMap(id => {
+      const dep = state.nodes[id];
+      return Array.isArray(dep?.mergedLogicalIds) && dep.mergedLogicalIds.length ? dep.mergedLogicalIds : [dep?.logicalId];
+    }))].sort();
   if (Object.keys(state.logicalOutputMap).length !== expected.length || expected.some(unit => {
-    const node = state.nodes[state.logicalOutputMap[unit.id]];
-    return node?.logicalId !== unit.id || node.kind !== "write" || node.required === false ||
-      node.timeoutMs !== unit.timeoutMs || canonical([node.writeScope, node.gateArgv]) !== canonical([unit.writeScope, unit.gateArgv]) ||
-      canonical(node.dependsOn.map(id => state.nodes[id].logicalId).sort()) !== canonical(unit.dependsOn);
+    const physicalId = state.logicalOutputMap[unit.id];
+    const node = state.nodes[physicalId];
+    if (!node || node.kind !== "write" || node.required === false || node.timeoutMs !== unit.timeoutMs) return true;
+    const isMerged = Array.isArray(node.mergedLogicalIds) && node.mergedLogicalIds.length >= 2;
+    if (!isMerged) {
+      return node.logicalId !== unit.id ||
+        canonical([node.writeScope, node.gateArgv]) !== canonical([unit.writeScope, unit.gateArgv]) ||
+        canonical(expandedDepLogicalIds(node)) !== canonical(unit.dependsOn);
+    }
+    const uniqueMerged = [...new Set(node.mergedLogicalIds)];
+    if (uniqueMerged.length !== node.mergedLogicalIds.length || !uniqueMerged.includes(unit.id)) return true;
+    if (!uniqueMerged.every(id => state.logicalOutputMap[id] === physicalId)) return true;
+    const members = uniqueMerged.map(id => expectedById.get(id));
+    if (members.some(m => !m)) return true;
+    const memberSet = new Set(uniqueMerged);
+    const expectedWriteScope = [...new Set(members.flatMap(m => m.writeScope))].sort();
+    const expectedDeps = [...new Set(members.flatMap(m => m.dependsOn).filter(d => !memberSet.has(d)))].sort();
+    return members.some(m => canonical(m.gateArgv) !== canonical(node.gateArgv) || m.timeoutMs !== node.timeoutMs) ||
+      canonical(node.writeScope) !== canonical(expectedWriteScope) ||
+      canonical(expandedDepLogicalIds(node)) !== canonical(expectedDeps);
   })) throw new Error("Run의 단위나 게이트가 이 턴의 계획과 다릅니다.");
   return { root, state, landing };
 }

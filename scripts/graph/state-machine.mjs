@@ -52,7 +52,7 @@ const runState = state => {
 const types = new Map(Object.entries({
   compile: "GraphCompiled", claim: "AttemptClaimed", start: "AttemptStarted", settle: "AttemptSettled", release: "Released",
   land: "Landed",
-  retry: "RetryOpened", reduce: "RunReduced", revalidate: "NodeRevalidated", amend: "GraphPatched", expand: "GraphPatched", "inject-repair": "GraphPatched",
+  retry: "RetryOpened", reduce: "RunReduced", revalidate: "NodeRevalidated", amend: "GraphPatched", expand: "GraphPatched", "inject-repair": "GraphPatched", "co-design-merge": "GraphPatched",
 }));
 
 function landingGate(state) {

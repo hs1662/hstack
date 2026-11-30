@@ -1,4 +1,5 @@
 import { compileGraph } from './admission.mjs';
+import { gatePolicy } from './attempts.mjs';
 import { artifactDigest, canonical, crossRunCacheDisabled } from './fingerprint.mjs';
 import { markDirty } from './incremental.mjs';
 import { captureFinish } from './metrics.mjs';
@@ -9,8 +10,8 @@ const retired = 'superseded_by_repair';
 const generation = ['prompt', 'skills', 'rules', 'readScope', 'dependsOn', 'projection', 'projectionConfig', 'volatility'];
 const policy = ['testPlan', 'auditPolicy', 'gateVersion', 'gateArgv', 'timeoutMs'];
 const definition = ['schemaVersion', 'id', 'kind', 'dependsOn', 'writeScope', 'estimatedMinutes', 'priority',
-  ...generation, ...policy, 'messages', 'required', 'logicalId', 'obligationId', 'inputUris',
-  'repairOf', 'repairDepth', 'failureReceiptUri'];
+  ...generation, ...policy, 'messages', 'required', 'flaky', 'logicalId', 'obligationId', 'inputUris',
+  'repairOf', 'repairDepth', 'failureReceiptUri', 'mergedFrom', 'mergeDepth', 'mergedLogicalIds'];
 const pick = (object, keys) => Object.fromEntries(keys.filter(k => Object.hasOwn(object, k)).map(k => [k, object[k]]));
 const text = value => typeof value === 'string' && value.trim().length > 0;
 const cas = value => typeof value === 'string' && /^cas:\/\/sha256\/[a-f0-9]{64}$/.test(value);
@@ -160,7 +161,94 @@ function invalidate(state, node, reuse) {
   if (reuse) node.revalidateReceiptUri = reuse;
 }
 
-const commands = { expand: ['shards'], amend: ['exec', 'gate'], 'inject-repair': ['prompt'] };
+async function coDesignMerge(state, source, patch, io) {
+  if (state.schemaVersion !== STATE_SCHEMA_V2) {
+    throw graphError(V2_WRITE_ERROR, 'co-design-merge requires a v2 run');
+  }
+  const partnerId = patch.partner;
+  if (!text(partnerId) || partnerId === source.id || !Object.hasOwn(state.nodes, partnerId)) {
+    throw invalid('co-design-merge requires an existing distinct partner node');
+  }
+  const partner = state.nodes[partnerId];
+  if (partner.status === retired) throw invalid('cannot merge a superseded partner node');
+  if (source.kind !== 'write' || partner.kind !== 'write') {
+    throw invalid('co-design-merge requires two write nodes');
+  }
+  for (const node of [source, partner]) {
+    if (!['failed_logic', 'held_conflict'].includes(node.status) || !cas(node.receiptUri)) {
+      throw invalid(`co-design-merge requires failed or conflicted nodes with CAS evidence: ${node.id}`);
+    }
+    await io.get(node.receiptUri);
+  }
+  const depth = Math.max(safeInteger(source.mergeDepth ?? 0, 'mergeDepth'), safeInteger(partner.mergeDepth ?? 0, 'mergeDepth')) + 1;
+  if (depth > 2) throw graphError('ERR_MERGE_DEPTH', 'maximum co-design merge depth is two');
+  if (canonical(gatePolicy(source)) !== canonical(gatePolicy(partner))) {
+    throw invalid('cannot co-design merge nodes with distinct gate commands');
+  }
+  if (Object.hasOwn(patch, 'prompt') && !text(patch.prompt)) throw invalid('invalid co-design merge prompt');
+
+  const uniqueSorted = values => [...new Set(values)].sort();
+  const id = `${source.id}::merge::${partner.id}::d${depth}`;
+  const target = insert(state, id, source);
+  const mergedLogicalIds = uniqueSorted([
+    ...(source.mergedLogicalIds ?? [source.logicalId]),
+    ...(partner.mergedLogicalIds ?? [partner.logicalId]),
+  ]);
+  const volatility = {};
+  for (const node of [source, partner]) {
+    for (const [kind, entries] of Object.entries(node.volatility ?? {})) {
+      const seen = new Set((volatility[kind] ?? []).map(canonical));
+      volatility[kind] ??= [];
+      for (const entry of entries) {
+        const keyStr = canonical(entry);
+        if (!seen.has(keyStr)) {
+          seen.add(keyStr);
+          volatility[kind].push(entry);
+        }
+      }
+    }
+  }
+  Object.assign(target, {
+    logicalId: source.logicalId,
+    mergedFrom: [source.id, partner.id],
+    mergedLogicalIds,
+    mergeDepth: depth,
+    failureReceiptUri: source.receiptUri,
+    writeScope: uniqueSorted([...source.writeScope, ...partner.writeScope]),
+    readScope: uniqueSorted([...source.readScope, ...partner.readScope]),
+    dependsOn: uniqueSorted([...source.dependsOn, ...partner.dependsOn].filter(dep => dep !== source.id && dep !== partner.id)),
+    estimatedMinutes: source.estimatedMinutes + partner.estimatedMinutes,
+    priority: Math.min(source.priority, partner.priority),
+    required: source.required || partner.required,
+    ...((source.flaky || partner.flaky) && { flaky: true }),
+    ...(Object.keys(volatility).length > 0 && { volatility }),
+    skills: uniqueSorted([...(source.skills ?? []), ...(partner.skills ?? [])]),
+    rules: uniqueSorted([...(source.rules ?? []), ...(partner.rules ?? [])]),
+    inputUris: uniqueSorted([...(source.inputUris ?? []), ...(partner.inputUris ?? []), source.receiptUri, partner.receiptUri]),
+    prompt: patch.prompt ?? `Co-design merge of ${source.id} and ${partner.id} to resolve batch interaction:\n\n[${source.id}]\n${source.prompt}\n\n[${partner.id}]\n${partner.prompt}`,
+  });
+
+  const retiredSet = new Set([source.id, partner.id]);
+  for (const node of [source, partner]) {
+    node.status = retired;
+    if (node.attempt) node.highestIssuedEpoch = safeInteger(node.highestIssuedEpoch + 1, 'fencing epoch', 1);
+  }
+  for (const n of Object.values(state.nodes)) {
+    if (n.status === retired || n.id === id) continue;
+    if (n.dependsOn.some(dep => retiredSet.has(dep))) {
+      n.dependsOn = uniqueSorted(n.dependsOn.map(dep => retiredSet.has(dep) ? id : dep));
+    }
+    if (Object.hasOwn(state.joinMembers, n.id)) {
+      state.joinMembers[n.id] = state.joinMembers[n.id].map(m => retiredSet.has(m.shardId) ? { ...m, shardId: id } : m);
+    }
+  }
+  for (const [logical, physical] of Object.entries(state.logicalOutputMap)) {
+    if (retiredSet.has(physical)) state.logicalOutputMap[logical] = id;
+  }
+  return { target, partner };
+}
+
+const commands = { expand: ['shards'], amend: ['exec', 'gate'], 'inject-repair': ['prompt'], 'co-design-merge': ['partner', 'prompt'] };
 
 /** Compute one GraphPatched WAL transaction; never publish or mutate the caller's state. */
 export async function applyPatch(previous, command, options, io) {
@@ -179,10 +267,12 @@ export async function applyPatch(previous, command, options, io) {
   const source = state.nodes[options.node];
   if (source.status === retired) throw invalid('cannot mutate a superseded node');
   let target = source;
+  let partner = null;
   let reuse = null;
   switch (command) {
     case 'expand': expand(state, source, patch); break;
     case 'inject-repair': target = await repair(state, source, patch, io); break;
+    case 'co-design-merge': ({ target, partner } = await coDesignMerge(state, source, patch, io)); break;
     case 'amend':
       if (amend(source, patch)) {
         reuse = source.revalidateReceiptUri ??
@@ -198,7 +288,8 @@ export async function applyPatch(previous, command, options, io) {
   const admitted = compileGraph({ schemaVersion: state.schemaVersion, limits: state.limits,
     nodes: state.schemaVersion === STATE_SCHEMA_V2 ? live.map(({ schemaVersion, ...spec }) => spec) : live });
   if (admitted.nodes.length !== live.length) throw graphError(V2_WRITE_ERROR, 'patch would merge live writer identities');
-  const affected = markDirty(previous, state, [...new Set([source.id, target.id])]);
+  const dirtySeeds = [...new Set([source.id, ...(partner ? [partner.id] : []), target.id])];
+  const affected = markDirty(previous, state, dirtySeeds);
   const retiredAtMs = Date.now();
   for (const spec of admitted.nodes) {
     const node = state.nodes[spec.id];
@@ -220,7 +311,10 @@ export async function applyPatch(previous, command, options, io) {
     limits: state.limits, joinMembers: state.joinMembers, logicalOutputMap: state.logicalOutputMap,
   });
   const ops = [{ op: command, node: source.id, ...pick(patch, commands[command]) }];
-  const refs = reuse ? [reuse] : command === 'inject-repair' ? [target.failureReceiptUri] : [];
+  const refs = reuse ? [reuse]
+    : command === 'inject-repair' ? [target.failureReceiptUri]
+    : command === 'co-design-merge' ? [...new Set([source.receiptUri, partner.receiptUri])]
+    : [];
   return {
     state, refs, response: { runId: state.runId, graphRev, patchId, newGraphHash, nodeId: target.id },
     body: { parentRev: previous.graphRev, patchId, reason, ops, newGraphHash },

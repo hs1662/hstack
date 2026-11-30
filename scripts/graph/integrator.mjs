@@ -1,5 +1,6 @@
 // allow: SIZE_OK - the batch promotion state machine and its crash continuations share one WAL/ref protocol.
 import { dirname, join } from "node:path";
+import { covers } from "./admission.mjs";
 import { gatePolicy, validatedArtifact } from "./attempts.mjs";
 import { aimd, decide, key } from "./bisect.mjs";
 import { canonical, gateKey } from "./fingerprint.mjs";
@@ -36,14 +37,28 @@ const publishable = s => Object.values(s.candidates).find(c => c.state === "gree
 const queue = s => Object.values(s.nodes).filter(n => n.status === "sealed").sort((a, b) =>
   a.priority - b.priority || a.topoRank - b.topoRank || (a.id < b.id ? -1 : 1));
 
+const scopesOverlap = (a = [], b = []) => a.some(x => b.some(y => covers(x, y) || covers(y, x)));
+
 // The head plus later nodes with the same gate, never flaky ones: they integrate alone through the B=1 path.
-function selected(s) {
+export function selected(s) {
   const [first, ...rest] = queue(s);
   if (!first) return [];
-  const { Bmax, B0 } = s.policy.integration, size = Bmax > 1 ? s.currentBatchSize ?? B0 : 1;
+  const { Bmax, B0, partialOrder } = s.policy.integration, size = Bmax > 1 ? s.currentBatchSize ?? B0 : 1;
   if (size === 1 || first.flaky) return [first];
   const gate = canonical(gatePolicy(first));
-  return [first, ...rest.filter(n => !n.flaky && canonical(gatePolicy(n)) === gate)].slice(0, size);
+  const compatible = rest.filter(n => !n.flaky && canonical(gatePolicy(n)) === gate);
+  if (!partialOrder) return [first, ...compatible].slice(0, size);
+  // Speculative partial-order selection: keep only mutually orthogonal non-overlapping scopes in one wave.
+  const picked = [first];
+  for (const node of compatible) {
+    if (picked.length >= size) break;
+    const orthogonal = picked.every(p =>
+      !node.dependsOn.includes(p.id) && !p.dependsOn.includes(node.id) &&
+      !scopesOverlap(p.writeScope, node.writeScope) &&
+      !scopesOverlap(p.writeScope, node.readScope) && !scopesOverlap(node.writeScope, p.readScope));
+    if (orthogonal) picked.push(node);
+  }
+  return picked;
 }
 
 function transition(ctx, request, apply) {
@@ -61,6 +76,22 @@ async function decision(io, s, batch) {
   const ids = batch.orderedAttempts.map(a => a.nodeId);
   const deps = Object.fromEntries(ids.map((id, i) => [i, ids.flatMap((other, j) => s.nodes[id].dependsOn.includes(other) ? [j] : [])]));
   const verdicts = Object.fromEntries(records.map(r => [key(r.members), r.verdict]));
+  const pol = s.policy.integration;
+  if (pol.mode === "bayesian") {
+    return {
+      records,
+      ...decide({
+        size: ids.length,
+        deps,
+        records,
+        verdicts,
+        mode: "bayesian",
+        alpha: pol.noiseAlpha ?? 0.08,
+        beta: pol.noiseBeta ?? 0.005,
+        confidenceThreshold: pol.confidenceThreshold ?? 0.9,
+      }),
+    };
+  }
   return { records, ...decide({ size: ids.length, deps, verdicts }) };
 }
 
@@ -174,9 +205,10 @@ async function gate(ctx, cid) {
     const { env } = await provision({ ...location, reason: w.lockReason, baseSha: c.candidateCommit, include: s.worktreeInclude });
     let first;
     const diagnostics = [];
+    const cowIsolation = s.policy.integration.cowIsolation ?? "none";
     try {
       const measure = () => measureGate({ argv: g.gateArgv, cwd: w.path, timeoutMs: g.timeoutMs, subjectDigest,
-        env: { ...process.env, ...env } });
+        env: { ...process.env, ...env }, ...(cowIsolation !== "none" && { isolation: cowIsolation }) });
       first = await measure();
       if (g.flaky && !probe && (first.exitCode !== 0 || first.signal || first.timedOut)) {
         for (let i = 0; i < s.limits.maxFlakyDiagnostics; i++) {
@@ -235,20 +267,34 @@ async function gate(ctx, cid) {
 
 // Settle a finished bisection in the same transaction as its last verdict: blame, publish target, and who goes back to sealed.
 async function resolve(state, io, batch, d) {
-  const nodes = membersOf(state, batch), size = nodes.length, byKey = new Map(d.records.map(r => [key(r.members), r]));
-  const target = d.publish ? state.candidates[byKey.get(key(range(d.publish))).candidateId] : null;
+  const nodes = membersOf(state, batch), size = nodes.length;
+  const byKey = new Map();
+  const latestGreenByKey = new Map();
+  for (const r of d.records) {
+    const k = key(r.members);
+    byKey.set(k, r);
+    if (r.verdict === "green") latestGreenByKey.set(k, r);
+  }
+  // Only a genuinely green verdict record may serve as a publish target; never promote a red probe.
+  const greenRec = d.publish ? latestGreenByKey.get(key(range(d.publish))) ?? null : null;
+  const target = greenRec ? state.candidates[greenRec.candidateId] : null;
   const evidence = d.outcome === "unresolved" || d.blame.length === size ? batch : state.candidates[byKey.get(key(d.blame))?.candidateId] ?? batch;
   for (const c of [batch, ...d.records.map(r => state.candidates[r.candidateId]).filter(Boolean)]) {
-    c.state = c === target ? "green" : c === evidence ? "red" : "discarded";
+    c.state = c === target ? "green" : c === evidence && d.outcome !== "clean_flake" ? "red" : "discarded";
   }
+  const blamedIds = d.blame.map(i => nodes[i].id);
   const sharedUri = ["interaction", "unresolved"].includes(d.outcome) ? await put(io, { reason: interaction,
-    failureSet: d.blame.map(i => nodes[i].id), candidateCommit: evidence.candidateCommit, measuredUri: evidence.measuredUri,
-    verdicts: batch.checkReceiptIds.map(cas), ...(d.outcome === "unresolved" && { unresolved: d.cause }) }) : null;
+    failureSet: blamedIds, candidateCommit: evidence.candidateCommit, measuredUri: evidence.measuredUri,
+    verdicts: batch.checkReceiptIds.map(cas),
+    ...(d.outcome === "interaction" && blamedIds.length >= 2 && { interactionPairs: [blamedIds] }),
+    ...(d.bayesian && { bayesian: d.bayesian }),
+    ...(d.outcome === "unresolved" && { unresolved: d.cause }) }) : null;
   for (const [i, n] of nodes.entries()) {
-    if (i < d.publish) n.attempt.candidateId = target.candidateId;
+    if (i < d.publish && target) n.attempt.candidateId = target.candidateId;
     else if (d.blame.includes(i) && d.outcome === "culprit") {
       Object.assign(n, { status: "failed_logic", heldReason: "ERR_GATE_FAILED" });
-      n.receiptUri = await put(io, { candidateCommit: evidence.candidateCommit, measuredUri: evidence.measuredUri, reason: n.heldReason });
+      n.receiptUri = await put(io, { candidateCommit: evidence.candidateCommit, measuredUri: evidence.measuredUri, reason: n.heldReason,
+        ...(d.bayesian && { bayesian: d.bayesian }) });
       n.failedExecKeys = [...new Set([...(n.failedExecKeys ?? []), n.execKey])];
     } else if (d.blame.includes(i)) {
       Object.assign(n, { status: "held_conflict", heldReason: interaction, receiptUri: sharedUri });
@@ -258,8 +304,9 @@ async function resolve(state, io, batch, d) {
       delete n.attempt.candidateId;
     }
   }
-  const status = d.publish ? "integrating" : d.outcome === "culprit" ? "failed_logic" : d.outcome === "baseline" ? "sealed" : "held_conflict";
-  return listed(state, batch, nodes, { status, ...(d.outcome === "baseline" && { diagnostic: "baseline_red" }) });
+  const status = (d.publish && target) ? "integrating" : d.outcome === "culprit" ? "failed_logic" : d.outcome === "baseline" ? "sealed" : "held_conflict";
+  return listed(state, batch, nodes, { status, ...(d.outcome === "baseline" && { diagnostic: "baseline_red" }),
+    ...(d.outcome === "clean_flake" && { diagnostic: "clean_flake_recovered" }) });
 }
 
 const publishPayload = (ctx, p) => ({ command: "publish", runId: ctx.run, ...p });

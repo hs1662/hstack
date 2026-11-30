@@ -53,7 +53,7 @@ export const EXIT_CODES = Object.freeze({ ok: 0, engine: 1, stale: 49, usage: 64
 
 export const COMMANDS = Object.freeze([
   "init", "compile", "ready", "claim", "start", "settle", "status", "resume", "retry", "amend", "expand",
-  "inject-repair", "reduce", "revalidate", "gc", "host-caps", "metrics", "gate", "integrate", "release", "land",
+  "inject-repair", "co-design-merge", "reduce", "revalidate", "gc", "host-caps", "metrics", "gate", "integrate", "release", "land",
 ]);
 const COMMAND_SET = new Set(COMMANDS);
 
@@ -88,6 +88,7 @@ const REQUIRED_FLAGS = new Map([
   ["amend", ["node", "expected-rev", "op-id", "patch"]],
   ["expand", ["node", "expected-rev", "op-id", "patch"]],
   ["inject-repair", ["node", "expected-rev", "op-id"]],
+  ["co-design-merge", ["node", "expected-rev", "op-id", "patch"]],
   ["revalidate", ["run", "node", "expected-rev", "op-id"]],
   ["gate", ["run", "node", "receipt", "out"]],
   ["metrics", ["run"]],

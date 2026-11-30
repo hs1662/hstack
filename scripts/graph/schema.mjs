@@ -85,8 +85,21 @@ const positive = (value, label) => safeInteger(value, label, 1);
 const maxWorktrees = (value, label) => {
   if (positive(value, label) > 64) throw schemaError(`${label} must not exceed 64`);
 };
+const probRange = (min, max) => (value, label) => {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
+    throw schemaError(`${label} must be a finite number in [${min}, ${max}]`);
+  }
+};
 const integrationPolicy = (value, label) => {
-  fields({ B0: oneOf(1, 2, 3, 4), Bmax: oneOf(1, 2, 3, 4), K: oneOf(5), maxOpenWorktrees: maxWorktrees })(value, label);
+  fields({
+    B0: oneOf(1, 2, 3, 4), Bmax: oneOf(1, 2, 3, 4), K: oneOf(5), maxOpenWorktrees: maxWorktrees,
+    mode: optional(oneOf('deterministic', 'bayesian')),
+    noiseAlpha: optional(probRange(0, 0.5)),
+    noiseBeta: optional(probRange(0, 0.5)),
+    confidenceThreshold: optional(probRange(0.5, 0.9999)),
+    partialOrder: optional(oneOf(true, false)),
+    cowIsolation: optional(oneOf('none', 'cow', 'cow-landlock', 'cow-auto')),
+  })(value, label);
   if (value.B0 > value.Bmax) throw schemaError(`${label}.B0 must not exceed Bmax`);
 };
 const sealPolicy = fields({ maxChangedPaths: positive, maxBlobBytes: positive, allowSymlinks: oneOf(true, false) });
@@ -237,6 +250,7 @@ const runtimeRecords = {
     dependsOn: items(nonempty), inputUris: optional(items(casAddress)), attempt: nullable(object),
     receiptUri: nullable(casAddress), execKey: nullable(hash), gateKey: nullable(hash),
     artifactDigest: optional(hash), repairDepth: optional(positive), gateVersion: optional(positive),
+    mergeDepth: optional(positive), mergedFrom: optional(items(nonempty)), mergedLogicalIds: optional(items(nonempty)),
     timeoutMs: optional(positive), jitterMs: optional(safeInteger),
   },
   Attempt: {

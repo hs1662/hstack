@@ -1,6 +1,9 @@
 // hstack v1.0 DR-03 Core: Asymmetric-Noise Bayesian Adaptive Group Testing Integrator,
 // Lexicographic Vector Lyapunov Convergence Controller, Limit-Cycle Detector, and Co-Design Merge.
 
+import { covers } from "../graph/admission.mjs";
+import { areScopesOrthogonal, computeUnitScope } from "./semantic-scope.mjs";
+
 const DEFAULT_PRIORS = Object.freeze({
   alpha: 0.08, // P(red | clean): flaky false failure
   beta: 0.005, // P(green | buggy): flaky false pass
@@ -117,12 +120,26 @@ export function entropyBits(belief) {
   return h;
 }
 
-function candidateSubsets(belief, maxCandidates) {
+function closureOf(deps, subset) {
+  if (!deps) return [...new Set(subset)].sort((a, b) => a - b);
+  const seen = new Set();
+  const stack = [...subset];
+  while (stack.length > 0) {
+    const i = stack.pop();
+    if (!seen.has(i)) {
+      seen.add(i);
+      for (const dep of deps[i] ?? []) stack.push(dep);
+    }
+  }
+  return [...seen].sort((a, b) => a - b);
+}
+
+function candidateSubsets(belief, maxCandidates, deps = null) {
   const n = belief.size;
   const seen = new Set();
   const list = [];
   const push = (arr) => {
-    const sorted = [...new Set(arr)].sort((a, b) => a - b);
+    const sorted = closureOf(deps, arr);
     const key = sorted.join(",");
     if (seen.has(key)) return;
     seen.add(key);
@@ -168,8 +185,8 @@ export function expectedInformationGain(belief, subset) {
   return Math.max(0, currentH - (pRed * postRedH + pGreen * postGreenH));
 }
 
-export function selectNextProbe(belief, { maxCandidates = 64 } = {}) {
-  const candidates = candidateSubsets(belief, maxCandidates);
+export function selectNextProbe(belief, { maxCandidates = 64, deps = null } = {}) {
+  const candidates = candidateSubsets(belief, maxCandidates, deps);
   let bestSubset = [];
   let bestEig = -1;
   for (const subset of candidates) {
@@ -299,4 +316,105 @@ export function decideVectorRound(
   }
 
   return { decision: "repair", units, vector };
+}
+
+// --- Speculative Partial-Order Integration Lattice Planner ---
+
+function pathsOverlap(a = [], b = []) {
+  return a.some((x) => b.some((y) => covers(x, y) || covers(y, x)));
+}
+
+export function planPartialOrderWaves(nodes, { scopesByFile = null, importGraph = null } = {}) {
+  if (!Array.isArray(nodes) || nodes.length === 0) {
+    return {
+      waves: [],
+      totalNodes: 0,
+      totalWaves: 0,
+      legacySerialSteps: 0,
+      speculativeGateRuns: 0,
+      theoreticalGateReductionPct: 0,
+    };
+  }
+
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const semanticById = new Map();
+  if (scopesByFile && importGraph) {
+    for (const node of nodes) {
+      semanticById.set(node.id, computeUnitScope(node, scopesByFile, importGraph));
+    }
+  }
+
+  // Transitive dependency map among provided nodes.
+  const depSet = new Map();
+  for (const node of nodes) {
+    const seen = new Set();
+    const stack = [...(node.dependsOn ?? [])];
+    while (stack.length > 0) {
+      const id = stack.pop();
+      if (!byId.has(id) || seen.has(id)) continue;
+      seen.add(id);
+      for (const parent of byId.get(id).dependsOn ?? []) stack.push(parent);
+    }
+    depSet.set(node.id, seen);
+  }
+
+  const conflicts = (a, b) => {
+    if (depSet.get(a.id)?.has(b.id) || depSet.get(b.id)?.has(a.id)) return true;
+    if (pathsOverlap(a.writeScope, b.writeScope)) return true;
+    if (pathsOverlap(a.writeScope, b.readScope) || pathsOverlap(b.writeScope, a.readScope)) return true;
+    if (semanticById.has(a.id) && semanticById.has(b.id)) {
+      const ortho = areScopesOrthogonal(semanticById.get(a.id), semanticById.get(b.id));
+      if (!ortho.orthogonal) return true;
+    }
+    return false;
+  };
+
+  const remaining = new Set(nodes.map((n) => n.id));
+  const placed = new Set();
+  const waves = [];
+
+  while (remaining.size > 0) {
+    const ready = [...remaining]
+      .map((id) => byId.get(id))
+      .filter((n) => (n.dependsOn ?? []).every((d) => !byId.has(d) || placed.has(d)))
+      .sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+
+    // Guard against cyclic inputs by picking at least the first remaining node.
+    const candidates = ready.length > 0 ? ready : [byId.get([...remaining][0])];
+    const waveNodes = [];
+    for (const candidate of candidates) {
+      if (waveNodes.every((chosen) => !conflicts(chosen, candidate))) {
+        waveNodes.push(candidate);
+      }
+    }
+
+    const lanesByGate = new Map();
+    for (const node of waveNodes) {
+      const gateKey = node.flaky ? `flaky:${node.id}` : String(node.gateKey ?? "default");
+      const lane = lanesByGate.get(gateKey) ?? { gateKey, nodeIds: [], batchable: !node.flaky };
+      lane.nodeIds.push(node.id);
+      lanesByGate.set(gateKey, lane);
+      remaining.delete(node.id);
+      placed.add(node.id);
+    }
+
+    waves.push({
+      index: waves.length,
+      lanes: [...lanesByGate.values()],
+    });
+  }
+
+  const totalNodes = nodes.length;
+  const speculativeGateRuns = waves.reduce((sum, w) => sum + w.lanes.length, 0);
+  const theoreticalGateReductionPct =
+    totalNodes > 0 ? Number((((totalNodes - speculativeGateRuns) / totalNodes) * 100).toFixed(1)) : 0;
+
+  return {
+    waves,
+    totalNodes,
+    totalWaves: waves.length,
+    legacySerialSteps: totalNodes,
+    speculativeGateRuns,
+    theoreticalGateReductionPct,
+  };
 }

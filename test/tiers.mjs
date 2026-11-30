@@ -62,6 +62,7 @@ export const FAST = [
   "ui-extractor.test.mjs",
   "v1-phase1-cursor.test.mjs",
   "v1-phase2-semantic-oracle.test.mjs",
+  "v1-phase3-runtime-integration.test.mjs",
 ];
 
 export const FAULT = [

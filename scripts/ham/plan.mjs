@@ -12,7 +12,7 @@ import { readFactLedger, readGitLedger } from "../governance/fact-ledger.mjs";
 import { mergeShellWrittenFiles, resolveEffectiveConversationKey, withSessionLock } from "../governance/handoff-store.mjs";
 import { resolvePluginDataDir } from "../hook-io.mjs";
 import { getHostCapabilities } from "../host/host-adapter.mjs";
-import { decideRound, summarizeRound } from "./converge.mjs";
+import { attachVectorTelemetry, decideRound, summarizeRound } from "./converge.mjs";
 import { oracleDigest, readPlanRun, treeOid } from "./receipt.mjs";
 import { appendRun, planDir, readPlan, readRuns } from "./runs.mjs";
 import { commandLine, decideTier, oracleKey, parseQuark, toGraphSpec } from "./tier.mjs";
@@ -207,14 +207,21 @@ async function measuredRound(plan) {
   const { root, state } = await readPlanRun(plan);
   const round = summarizeRound(state);
   const blob = async uri => JSON.parse(await getBlob(root, uri));
+  const receipts = [];
+  const logs = [];
   for (const item of [...round.repairable, ...round.terminal]) {
     const node = state.nodes[state.logicalOutputMap[item.logicalId]];
     // Integration failure receipts identify the blamed probe, not necessarily the original batch gate.
     const receipt = node.receiptUri ? await blob(node.receiptUri) : null;
+    if (receipt) receipts.push(receipt);
     const log = receipt?.measuredUri ? (await blob(receipt.measuredUri)).first :
       node.attempt?.gateLogUri ? await blob(node.attempt.gateLogUri) : null;
-    if (log) Object.assign(item, { exitCode: log.exitCode ?? null, signal: log.signal ?? null, timedOut: log.timedOut ?? null });
+    if (log) {
+      logs.push(log);
+      Object.assign(item, { exitCode: log.exitCode ?? null, signal: log.signal ?? null, timedOut: log.timedOut ?? null });
+    }
   }
+  attachVectorTelemetry(round, { state, receipts, logs });
   return { ...round, runId: plan.runId };
 }
 
@@ -240,11 +247,18 @@ async function converge(runId, ctx, dataDir) {
     if (error) return error;
     current.rounds.push(round);
     const history = current.rounds.filter(r => r.runId === runId);
-    const { decision, reason, units } = decideRound(history);
+    const { decision, reason, units, pairs } = decideRound(history);
     writeJsonAtomic(path, current);
-    const detail = reason ? ` reason=${reason}` : units ? ` units=${units.join(",")}` : "";
-    return respond(`HAM-PLAN v1 tier=3 plan=${current.planId} decision=${decision} round=${history.length - 1} V=${round.v}${detail}`,
-      decision === "stop" ? [`- 보존 참조: ${acceptedRef(runId)}`] : []);
+    const pairsText = Array.isArray(pairs) && pairs.length > 0 ? pairs.map(p => p.join("+")).join(",") : "";
+    const detail = decision === "co_design_merge" && pairsText
+      ? ` pairs=${pairsText}`
+      : reason ? ` reason=${reason}` : units ? ` units=${units.join(",")}` : "";
+    const lines = decision === "stop"
+      ? [`- 보존 참조: ${acceptedRef(runId)}`]
+      : decision === "co_design_merge"
+        ? ["- 상호작용 쌍은 개별 수리 대신 graph co-design-merge 패치로 writeScope를 합병해 공동 조정합니다."]
+        : [];
+    return respond(`HAM-PLAN v1 tier=3 plan=${current.planId} decision=${decision} round=${history.length - 1} V=${round.v}${detail}`, lines);
   });
 }
 
