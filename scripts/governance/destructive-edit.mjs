@@ -404,7 +404,7 @@ export function detectDestructiveEdit({
   existingFileContent = null,
   existingContentsByPath = null,
   config = null,
-  thresholds = DEFAULT_AUTONOMY_THRESHOLDS,
+  thresholds = null,
 } = {}) {
   const ops = normalizeWriteOperations(toolName, toolInput, cwd, gitRoot);
   if (ops.length === 0) {
@@ -417,13 +417,15 @@ export function detectDestructiveEdit({
     };
   }
 
-  const resolvedThresholds = config
-    ? resolveAutonomyThresholds(undefined, config)
-    : {
-        ...DEFAULT_AUTONOMY_THRESHOLDS,
-        ...(thresholds && typeof thresholds === "object" ? thresholds : {}),
-      };
-  const deleteLinesThreshold = resolvedThresholds.destructiveDeleteLines;
+  const baseThresholds = config ? resolveAutonomyThresholds(undefined, config) : DEFAULT_AUTONOMY_THRESHOLDS;
+  const resolvedThresholds = {
+    ...baseThresholds,
+    ...(thresholds && typeof thresholds === "object" ? thresholds : {}),
+  };
+  const deleteLinesThreshold =
+    Number.isInteger(resolvedThresholds.destructiveDeleteLines) && resolvedThresholds.destructiveDeleteLines >= 1
+      ? resolvedThresholds.destructiveDeleteLines
+      : DEFAULT_AUTONOMY_THRESHOLDS.destructiveDeleteLines;
 
   let firstTargetPath = "";
   let maxDeletedLines = 0;

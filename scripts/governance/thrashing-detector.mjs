@@ -7,6 +7,7 @@ export function evaluateThrashing({
   maxSameFileEdits = 0,
   mostEditedFile = "",
   inputTokens = null,
+  homeostasis = null,
   thresholds = DEFAULT_AUTONOMY_THRESHOLDS,
   config = null,
 } = {}) {
@@ -32,9 +33,13 @@ export function evaluateThrashing({
   if (tokens !== null && tokens >= resolved.thrashingHighTokens && consecutiveFailures >= 2) {
     reasons.push("high_tokens_consecutive_failures");
   }
+  if (homeostasis?.status === "distill_required") {
+    reasons.push("homeostasis_cusum_distill");
+  }
 
   return {
     thrashing: reasons.length > 0,
+    earlyWarning: homeostasis?.status === "early_warning_csd",
     reasons,
     summary: {
       turnVerifyFailures: verifyFailures,
@@ -42,6 +47,13 @@ export function evaluateThrashing({
       maxSameFileEdits: sameFileEdits,
       mostEditedFile: typeof mostEditedFile === "string" ? mostEditedFile : "",
       inputTokens: tokens,
+      ...(homeostasis
+        ? {
+            homeostasisStatus: homeostasis.status ?? "stable",
+            homeostasisScore: homeostasis.score ?? null,
+            homeostasisCusum: homeostasis.cusum ?? null,
+          }
+        : {}),
     },
   };
 }

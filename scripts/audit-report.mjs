@@ -160,6 +160,7 @@ function normalizeEventType(record) {
   if (raw === "handoff_load") return "handoff_load";
   if (raw === "post_telemetry" || raw === "post_invocation") return "post_telemetry";
   if (raw === "stop_decision") return "stop_decision";
+  if (raw === "ham_outcome") return "ham_outcome";
   if (typeof record.verdict === "string" && record.verdict.length > 0) return "gate_verify";
   if (raw.length > 0) return raw;
   return "unknown";
@@ -420,6 +421,7 @@ export function summarizeAuditRecords(parsedInput, options = {}) {
     handoff_load: 0,
     post_telemetry: 0,
     stop_decision: 0,
+    ham_outcome: 0,
     other: 0,
   };
   const autonomySummary = {

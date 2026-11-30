@@ -8,10 +8,18 @@ import { assertLocalFs } from "../graph/fs-guard.mjs";
 import { getBlob } from "../graph/gc.mjs";
 import { acceptedRef } from "../graph/worktree.mjs";
 import { DEFAULT_SENSITIVE_PATTERNS } from "../governance/constants.mjs";
+import { appendAuditRecord } from "../governance/audit-log.mjs";
 import { readFactLedger, readGitLedger } from "../governance/fact-ledger.mjs";
 import { mergeShellWrittenFiles, resolveEffectiveConversationKey, withSessionLock } from "../governance/handoff-store.mjs";
 import { resolvePluginDataDir } from "../hook-io.mjs";
 import { getHostCapabilities } from "../host/host-adapter.mjs";
+import { queryPersistentImmuneBoost } from "../v1/antigen-store.mjs";
+import {
+  computeOutcomeReward,
+  extractTierContext,
+  fitBanditFromAuditLog,
+  recommendTierCalibration,
+} from "../v1/contextual-bandit.mjs";
 import { attachVectorTelemetry, decideRound, summarizeRound } from "./converge.mjs";
 import { oracleDigest, readPlanRun, treeOid } from "./receipt.mjs";
 import { appendRun, planDir, readPlan, readRuns } from "./runs.mjs";
@@ -63,7 +71,7 @@ function readJson(path) {
   }
 }
 
-async function observe(quark, { root, gitLedger, host }) {
+async function observe(quark, { root, gitLedger, host, dataDir }) {
   const writes = quark.units.flatMap((u) => u.writeScope);
   const touched = quark.units.flatMap((u) => [...u.writeScope, ...u.readScope]);
   const scopeIsFile = {};
@@ -75,9 +83,21 @@ async function observe(quark, { root, gitLedger, host }) {
     }
   }
   const dirty = gitLedger.dirtyFilesAvailable === false ? null : [...(gitLedger.gitDirtyFiles ?? [])];
+  let antigenEscalated = false;
+  let antigenBoost = 0;
+  if (writes.length > 0 && dataDir) {
+    try {
+      const immune = queryPersistentImmuneBoost({ cwd: root, gitRoot: gitLedger.gitRoot || root, dataDir, paths: writes });
+      antigenEscalated = Boolean(immune?.escalate);
+      antigenBoost = Number.isFinite(immune?.maxBoost) ? immune.maxBoost : 0;
+    } catch {
+    }
+  }
   return {
     scopeIsFile,
-    sensitive: writes.some((path) => DEFAULT_SENSITIVE_PATTERNS.some((re) => re.test(path))),
+    sensitive: writes.some((path) => DEFAULT_SENSITIVE_PATTERNS.some((re) => re.test(path))) || antigenEscalated,
+    antigenEscalated,
+    antigenBoost,
     // An unreadable status counts as dirty, so the graph never starts on unknown local changes.
     dirtyOverlap: dirty === null ? ["<git status unavailable>"] : dirty.filter((d) => touched.some((t) => covers(t, d))),
     spawn: getHostCapabilities(host).spawn === true,
@@ -120,7 +140,7 @@ async function plan(args, ctx, { dataDir, host }) {
   const parsed = parseQuark(args.quark);
   if (parsed.errors.length > 0) return respond("HAM-PLAN v1 error=ERR_HAM_SCHEMA", parsed.errors.map((e) => `- ${e}`));
   const planPath = join(planDir(dataDir, ctx.conversationKey), `${ctx.turn}.json`);
-  const observed = await observe(parsed.quark, { root: ctx.root, gitLedger: ctx.gitLedger, host });
+  const observed = await observe(parsed.quark, { root: ctx.root, gitLedger: ctx.gitLedger, host, dataDir });
   return withSessionLock(planPath, () => storePlan(parsed, ctx, dataDir, planPath, observed));
 }
 
@@ -140,7 +160,15 @@ function storePlan(parsed, ctx, dataDir, planPath, observed) {
   // A replan inherits the turn's first plan: its id keeps the run lines, its base tree keeps every change in view,
   // and a turn that was ever under a receipt stays under one.
   const planId = previous?.planId ?? `hp_${createHash("sha256").update(`${conversationKey}:${turn}`).digest("hex").slice(0, 16)}`;
-  const decided = decideTier(parsed.quark, observed);
+  const baselineDecision = decideTier(parsed.quark, observed);
+  const contextVec = extractTierContext(parsed.quark, observed, baselineDecision.metrics);
+  let calibration = null;
+  try {
+    const model = fitBanditFromAuditLog(dataDir);
+    calibration = recommendTierCalibration(model, contextVec);
+  } catch {
+  }
+  const decided = calibration ? decideTier(parsed.quark, observed, { calibration }) : baselineDecision;
   const receiptLocked = Boolean(previous?.receiptLocked) || decided.tier === 1 || decided.tier === 2;
   const decision = receiptLocked && decided.tier === 3 ? { ...decided, tier: 2, reasons: ["receiptLocked", ...decided.reasons] } : decided;
   mkdirSync(dir, { recursive: true });
@@ -157,6 +185,12 @@ function storePlan(parsed, ctx, dataDir, planPath, observed) {
     reasons: decision.reasons, receiptLocked, root: previous?.root ?? root, head: previous ? previous.head : gitLedger.gitHead || null,
     baseTree: previous ? previous.baseTree : gitLedger.gitRoot ? measurableTree(root) : null,
     observed, metrics: decision.metrics, quark: parsed.quark, oracles, graphSpecPath, plannedAt: new Date().toISOString(),
+    bandit: {
+      arm: calibration?.arm ?? "default",
+      coldStart: calibration?.coldStart ?? true,
+      sampleCount: calibration?.sampleCount ?? 0,
+      context: contextVec,
+    },
     ...(previous && Object.hasOwn(previous, "crossAuditAttempts") && { crossAuditAttempts: previous.crossAuditAttempts }),
     ...(runId && { runId }),
     ...((runId || previous?.rounds) && { rounds: previous?.rounds ?? [] }),
@@ -249,6 +283,38 @@ async function converge(runId, ctx, dataDir) {
     const history = current.rounds.filter(r => r.runId === runId);
     const { decision, reason, units, pairs } = decideRound(history);
     writeJsonAtomic(path, current);
+    if (decision === "land" || decision === "stop") {
+      try {
+        const startedMs = current.plannedAt ? Date.parse(current.plannedAt) : NaN;
+        const durationMs = Number.isFinite(startedMs) ? Math.max(0, Date.now() - startedMs) : 0;
+        const conflictCount = round.conflictEdges ?? 0;
+        const retryCount = Math.max(0, history.length - 1);
+        const passed = decision === "land";
+        const reward = computeOutcomeReward({ passed, durationMs, conflictCount, retryCount });
+        appendAuditRecord(
+          {
+            ts: new Date().toISOString(),
+            event: "ham_outcome",
+            eventType: "ham_outcome",
+            source: "converge",
+            conversationId: ctx.conversationKey,
+            planId: current.planId,
+            tier: current.tier,
+            arm: current.bandit?.arm ?? "default",
+            context: current.bandit?.context ?? extractTierContext(current.quark, current.observed, current.metrics),
+            passed,
+            durationMs,
+            totalTokens: 0,
+            conflictCount,
+            retryCount,
+            rejectCount: passed ? 0 : 1,
+            reward,
+          },
+          dataDir,
+        );
+      } catch {
+      }
+    }
     const pairsText = Array.isArray(pairs) && pairs.length > 0 ? pairs.map(p => p.join("+")).join(",") : "";
     const detail = decision === "co_design_merge" && pairsText
       ? ` pairs=${pairsText}`

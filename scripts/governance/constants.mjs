@@ -99,6 +99,9 @@ export function buildAutoHandoffSystemMessage({ reasons, turnVerifyFailures, max
   if (reasons.includes("high_tokens_consecutive_failures")) {
     details.push(`고토큰(${inputTokens})과 연속 검증 실패`);
   }
+  if (reasons.includes("homeostasis_cusum_distill")) {
+    details.push("항상성 제어기(CUSUM) 컨텍스트 열화 임계 도달");
+  }
   const reasonText = details.length > 0 ? details.join(", ") : "반복 실패 징후";
   return [
     `${AUTO_HANDOFF_MARKER} ${reasonText}가 감지되어 자가치유 위임을 권고한다.`,
@@ -147,6 +150,7 @@ export const RISK_REASON_LABELS = {
   large_file_count: "다수 코드 파일 변경",
   large_diff_lines: "대규모 코드 변경량",
   numstat_unavailable: "커밋 변경량 조회 실패",
+  antigen_memory_escalated: "반복 결함 항원 기억 감지",
 };
 
 export const POLLUTION_WARNING_LINE =

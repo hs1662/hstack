@@ -18,6 +18,7 @@ import {
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { resolvePluginDataDir } from "../hook-io.mjs";
+import { createHomeostasisState, stepHomeostasis } from "../v1/homeostasis-guard.mjs";
 import { readShellAttribution, unchangedShellCallIds } from "./shell-tree.mjs";
 import { classifyCanaryTurn, createCanaryState, transitionCanary } from "./language-canary.mjs";
 import {
@@ -365,8 +366,11 @@ export function updateSessionPollutionState({
   conversationId,
   turnStartStepIndex = null,
   inputTokens = null,
+  cacheReadTokens = null,
   failedExecutionsInTurn = 0,
   maxSingleFileEdits = 0,
+  homeostasisObservation = null,
+  homeostasisOptions = null,
   thresholds = DEFAULT_POLLUTION_THRESHOLDS,
   dataDir = resolvePluginDataDir(),
 } = {}) {
@@ -387,6 +391,10 @@ export function updateSessionPollutionState({
       typeof inputTokens === "number" && Number.isFinite(inputTokens)
         ? Math.max(inputTokens, Number.isFinite(prev.inputTokens) ? prev.inputTokens : 0)
         : (Number.isFinite(prev.inputTokens) ? prev.inputTokens : null);
+    const mergedCacheReadTokens =
+      typeof cacheReadTokens === "number" && Number.isFinite(cacheReadTokens)
+        ? Math.max(cacheReadTokens, Number.isFinite(prev.cacheReadTokens) ? prev.cacheReadTokens : 0)
+        : (Number.isFinite(prev.cacheReadTokens) ? prev.cacheReadTokens : null);
     const nextFailed = Number.isFinite(failedExecutionsInTurn) ? failedExecutionsInTurn : 0;
     const nextEdits = Number.isFinite(maxSingleFileEdits) ? maxSingleFileEdits : 0;
     const mergedFailed = isNewTurn
@@ -400,10 +408,29 @@ export function updateSessionPollutionState({
     const failLimit = thresholds?.failedExecutionsInTurn ?? DEFAULT_POLLUTION_THRESHOLDS.failedExecutionsInTurn;
     const churnLimit = thresholds?.repeatedFileEditChurn ?? DEFAULT_POLLUTION_THRESHOLDS.repeatedFileEditChurn;
 
+    let homeostasisResult = null;
+    let nextHomeostasisState = prev.homeostasis && typeof prev.homeostasis === "object" ? prev.homeostasis : null;
+    if (homeostasisObservation && typeof homeostasisObservation === "object") {
+      const baseHomeo =
+        nextHomeostasisState && Array.isArray(nextHomeostasisState.scores) && nextHomeostasisState.config
+          ? nextHomeostasisState
+          : createHomeostasisState(homeostasisOptions ?? undefined);
+      homeostasisResult = stepHomeostasis(baseHomeo, homeostasisObservation);
+      nextHomeostasisState = homeostasisResult.state;
+    }
+
+    const homeostasisStatus = homeostasisResult?.status ?? prev.homeostasisStatus ?? "stable";
+    const homeostasisEarlyWarning = homeostasisStatus === "early_warning_csd";
+    const totalContextTokens =
+      mergedInputTokens !== null || mergedCacheReadTokens !== null
+        ? (mergedInputTokens ?? 0) + (mergedCacheReadTokens ?? 0)
+        : null;
+
     const pollutionAlert =
-      (mergedInputTokens !== null && mergedInputTokens >= tokenLimit) ||
+      (totalContextTokens !== null && totalContextTokens >= tokenLimit) ||
       mergedFailed >= failLimit ||
-      mergedFileEdits >= churnLimit;
+      mergedFileEdits >= churnLimit ||
+      homeostasisStatus === "distill_required";
 
     const prevLoggedPreflightKeys = Array.isArray(prev.loggedPreflightKeys)
       ? prev.loggedPreflightKeys.filter((k) => typeof k === "string" && k.length > 0).slice(-50)
@@ -418,9 +445,20 @@ export function updateSessionPollutionState({
           : (typeof prev.turnStartStepIndex === "number" ? prev.turnStartStepIndex : 0),
       updatedAt: new Date().toISOString(),
       inputTokens: mergedInputTokens,
+      ...(mergedCacheReadTokens !== null ? { cacheReadTokens: mergedCacheReadTokens } : {}),
       failedExecutionsInTurn: mergedFailed,
       maxSingleFileEdits: mergedFileEdits,
       pollutionAlert,
+      ...(nextHomeostasisState ? { homeostasis: nextHomeostasisState } : {}),
+      homeostasisStatus,
+      homeostasisEarlyWarning,
+      ...(homeostasisResult
+        ? {
+            homeostasisScore: homeostasisResult.score,
+            homeostasisCusum: homeostasisResult.cusum,
+            homeostasisCsd: homeostasisResult.csd,
+          }
+        : {}),
       loggedPreflightKeys: prevLoggedPreflightKeys,
     };
 
@@ -437,6 +475,7 @@ const ALLOWED_AUTONOMY_FLAG_NAMES = new Set([
   "promptRouteTurns",
   "autoHandoffTurns",
   "koreanAnchorTurns",
+  "homeostasisWarningTurns",
 ]);
 const MAX_AUTONOMY_TURN_KEYS = 30;
 

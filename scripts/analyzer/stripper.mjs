@@ -76,7 +76,37 @@ function isCodeLikeLine(line) {
   return CODE_LIKE_LINE_RE.test(line) || (TRAILING_CODE_DELIMITER_RE.test(line) && !isEnglishProseLine(line));
 }
 
-export function stripFencedCodeBlocks(text) {
+const FENCE_OPEN_RE = /^[ \t]*(`{3,}|~{3,})(.*)$/;
+const FENCE_BARE_RE = /^[ \t]*(`{3,}|~{3,})[ \t]*$/;
+const MAX_FENCE_LEN = 16;
+
+// Shared O(N) closed-fence scanner used by both analyzer and language-canary.
+// When dropClosedOnly is true, closed fences are removed whole and unclosed openers drop only their marker line.
+export function stripMarkdownFences(lines, { dropClosedOnly = false } = {}) {
+  if (!Array.isArray(lines) || lines.length === 0) return [];
+  if (dropClosedOnly) {
+    const nextCloser = new Array(lines.length).fill(-1);
+    const pending = { "`": new Array(MAX_FENCE_LEN + 1).fill(-1), "~": new Array(MAX_FENCE_LEN + 1).fill(-1) };
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const open = FENCE_OPEN_RE.exec(lines[i]);
+      if (!open) continue;
+      const marker = open[1];
+      if (open[2].includes(marker[0])) continue;
+      nextCloser[i] = pending[marker[0]][Math.min(marker.length, MAX_FENCE_LEN)];
+      if (FENCE_BARE_RE.test(lines[i])) {
+        const slots = pending[marker[0]];
+        for (let len = 3; len <= Math.min(marker.length, MAX_FENCE_LEN); len += 1) slots[len] = i;
+      }
+    }
+    const out = [];
+    for (let i = 0; i < lines.length; i += 1) {
+      const open = FENCE_OPEN_RE.exec(lines[i]);
+      if (!open || open[2].includes(open[1][0])) out.push(lines[i]);
+      else if (nextCloser[i] !== -1) i = nextCloser[i];
+    }
+    return out;
+  }
+
   const out = [];
   let inFence = false;
   let fenceChar = "";
@@ -84,9 +114,9 @@ export function stripFencedCodeBlocks(text) {
   let fencedLines = [];
   let inIndented = false;
 
-  for (const line of text.split("\n")) {
+  for (const line of lines) {
     if (!inFence) {
-      const openMatch = line.match(/^[ \t]*(`{3,}|~{3,})(.*)$/);
+      const openMatch = line.match(FENCE_OPEN_RE);
       if (openMatch && !openMatch[2].includes(openMatch[1][0])) {
         inFence = true;
         inIndented = false;
@@ -102,7 +132,7 @@ export function stripFencedCodeBlocks(text) {
       continue;
     }
 
-    const closeMatch = line.match(/^[ \t]*(`{3,}|~{3,})[ \t]*$/);
+    const closeMatch = line.match(FENCE_BARE_RE);
     if (closeMatch && closeMatch[1][0] === fenceChar && closeMatch[1].length >= fenceLen) {
       inFence = false;
       fenceChar = "";
@@ -118,7 +148,11 @@ export function stripFencedCodeBlocks(text) {
     out.push("", ...fencedLines.slice(1).map((line) => (isCodeLikeLine(line) ? "" : line)));
   }
 
-  return out.join("\n");
+  return out;
+}
+
+export function stripFencedCodeBlocks(text, options = {}) {
+  return stripMarkdownFences(text.split("\n"), options).join("\n");
 }
 
 function isEscapedBacktick(line, index) {

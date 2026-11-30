@@ -63,6 +63,7 @@ export const FAST = [
   "v1-phase1-cursor.test.mjs",
   "v1-phase2-semantic-oracle.test.mjs",
   "v1-phase3-runtime-integration.test.mjs",
+  "v1-phase4-homeostasis-bandit.test.mjs",
 ];
 
 export const FAULT = [

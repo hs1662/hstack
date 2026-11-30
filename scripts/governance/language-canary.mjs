@@ -6,10 +6,10 @@ import {
   englishWords,
   hasEnglishProseFunctionWord,
   hasEnglishSentenceFiniteWord,
-  measureLanguage,
 } from "../analyzer/lexicon.mjs";
-import { extractNaturalText } from "../analyzer/stripper.mjs";
+import { extractNaturalText, stripMarkdownFences } from "../analyzer/stripper.mjs";
 import { isExplicitEnglishOutputRequest } from "../transcript/english-request.mjs";
+import { countForeignLatinClauseHits, detectNonLatinScriptDrift, measureUnicodeScripts } from "../v1/homeostasis-guard.mjs";
 
 export const DEFAULT_CANARY_CONFIG = Object.freeze({
   kWarn: 2,
@@ -51,8 +51,6 @@ export function createCanaryState() {
 // ---- prose extraction (every pass is linear in the number of lines) ---------------------------
 
 const HANGUL_CLASS = "\\u1100-\\u11FF\\u3131-\\u318E\\uAC00-\\uD7A3";
-const FENCE_RE = /^[ \t]*(`{3,}|~{3,})/;
-const MAX_FENCE_LEN = 16;
 const QUOTED_LINE_RE = /^[ \t]*>/;
 // Single quotes open only after a non-Latin char; an apostrophe between Latin letters (don't, it’s) never closes a
 // span, while a closer may touch a Korean particle ('done'라고).
@@ -80,35 +78,6 @@ const MIN_PROSE_LINE_WORDS = 5;
 function isEnglishSentence(text) {
   const words = englishWords(text);
   return words.length >= MIN_PROSE_LINE_WORDS && hasEnglishProseFunctionWord(words) && hasEnglishSentenceFiniteWord(words);
-}
-
-function bareFence(line) {
-  const m = FENCE_RE.exec(line);
-  return m && line.trim() === m[1] ? m[1] : null;
-}
-
-// Closed fences are dropped whole; an unclosed opener drops only its own marker line.
-// A backward pass records, per fence char and length, the next bare closer, so each opener is O(1).
-function stripClosedFences(lines) {
-  const nextCloser = new Array(lines.length).fill(-1);
-  const pending = { "`": new Array(MAX_FENCE_LEN + 1).fill(-1), "~": new Array(MAX_FENCE_LEN + 1).fill(-1) };
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    const open = FENCE_RE.exec(lines[i]);
-    if (!open) continue;
-    const marker = open[1];
-    nextCloser[i] = pending[marker[0]][Math.min(marker.length, MAX_FENCE_LEN)];
-    const bare = bareFence(lines[i]);
-    if (bare) {
-      const slots = pending[bare[0]];
-      for (let len = 3; len <= Math.min(bare.length, MAX_FENCE_LEN); len += 1) slots[len] = i;
-    }
-  }
-  const out = [];
-  for (let i = 0; i < lines.length; i += 1) {
-    if (!FENCE_RE.test(lines[i])) out.push(lines[i]);
-    else if (nextCloser[i] !== -1) i = nextCloser[i];
-  }
-  return out;
 }
 
 function bracketDelta(withoutStrings) {
@@ -215,7 +184,7 @@ export function extractCanaryProse(rawText) {
     return "";
   }
   let lines = rawText.replace(/\r\n?/g, "\n").split("\n");
-  lines = stripClosedFences(lines).filter((line) => !QUOTED_LINE_RE.test(line));
+  lines = stripMarkdownFences(lines, { dropClosedOnly: true }).filter((line) => !QUOTED_LINE_RE.test(line));
   lines = stripYamlBlocks(stripJsonBlocks(lines));
   const unquoted = QUOTED_SPAN_RES.reduce((acc, re) => acc.replace(re, " "), lines.join("\n"));
   return extractNaturalText(unquoted)
@@ -232,16 +201,34 @@ export function extractCanaryProse(rawText) {
 export function classifyCanaryTurn({ text = "", userRequest = "" } = {}, overrides) {
   const config = resolveConfig(overrides);
   const prose = extractCanaryProse(text);
-  const { hangulCount, latinCount, naturalCharCount, hangulRatio } = measureLanguage(prose);
-  const metrics = { proseChars: naturalCharCount, hangulCount, latinCount, hangulRatio };
+  const scriptMetrics = measureUnicodeScripts(prose);
+  const { hangulCount, latinCount, nonLatinForeignCount, nonKoreanScripts, naturalCharCount, hangulRatio } = scriptMetrics;
+  const metrics = {
+    proseChars: naturalCharCount,
+    hangulCount,
+    latinCount,
+    nonLatinForeignCount,
+    nonKoreanScripts,
+    hangulRatio,
+  };
   if (typeof userRequest === "string" && userRequest.length > 0 && isExplicitEnglishOutputRequest(userRequest)) {
     return Object.freeze({ applicable: false, drift: false, reason: "explicit_english_request", ...metrics });
+  }
+  if (naturalCharCount >= 12 && detectNonLatinScriptDrift(scriptMetrics)) {
+    return Object.freeze({ applicable: true, drift: true, reason: "non_latin_script_drift", ...metrics });
   }
   if (naturalCharCount < config.minProseChars) {
     return Object.freeze({ applicable: false, drift: false, reason: "below_min_prose_chars", ...metrics });
   }
-  const drift = hangulRatio < config.minHangulRatio;
-  return Object.freeze({ applicable: true, drift, reason: drift ? "drift" : "korean", ...metrics });
+  const embeddedForeignClause =
+    latinCount >= 24 && countForeignLatinClauseHits(prose) >= 3 && hangulRatio < 0.78;
+  const drift = hangulRatio < config.minHangulRatio || embeddedForeignClause;
+  return Object.freeze({
+    applicable: true,
+    drift,
+    reason: drift ? (embeddedForeignClause && hangulRatio >= config.minHangulRatio ? "embedded_foreign_clause" : "drift") : "korean",
+    ...metrics,
+  });
 }
 
 // ---- transition -------------------------------------------------------------------------------

@@ -52,6 +52,7 @@ import {
   resolvePluginDataDir,
   runHookCli,
 } from "./hook-io.mjs";
+import { queryPersistentImmuneBoost, recordPersistentAntigen } from "./v1/antigen-store.mjs";
 
 const HSTACK_MCP_TOOL_RE = /^mcp_hstack_.*$/;
 const GATE_TOOL_SUMMARY = "증거 기반 완료 검증 실행";
@@ -383,10 +384,30 @@ function handleWriteToolCircuitBreaker(toolCall, { cwd, transcriptPath, conversa
     return { decision: "allow" };
   }
 
-  const thresholds = resolveAutonomyThresholds(dataDir, governanceConfig);
+  const baseThresholds = resolveAutonomyThresholds(dataDir, governanceConfig);
   const existingContentsByPath =
     options?.existingContentsByPath ??
     readExistingContentsMap(toolCall.name, toolCall.args, cwd, gitRoot, options?.readTextFile);
+
+  let thresholds = baseThresholds;
+  if (options?.skipAntigenStore !== true && cwd) {
+    const writePaths = normalizeWriteOperations(toolCall.name, toolCall.args, cwd, gitRoot).map((op) => {
+      const info = existingContentsByPath instanceof Map ? existingContentsByPath.get(op.targetPath) : null;
+      return (info && typeof info === "object" && typeof info.effectivePath === "string" && info.effectivePath) || op.targetPath;
+    });
+    if (writePaths.length > 0) {
+      try {
+        const immune = queryPersistentImmuneBoost({ cwd, gitRoot, dataDir, paths: writePaths });
+        if (immune.escalate) {
+          thresholds = {
+            ...baseThresholds,
+            destructiveDeleteLines: Math.max(10, Math.floor(baseThresholds.destructiveDeleteLines / 2)),
+          };
+        }
+      } catch {
+      }
+    }
+  }
 
   const inspection = detectDestructiveEdit({
     toolName: toolCall.name,
@@ -400,6 +421,23 @@ function handleWriteToolCircuitBreaker(toolCall, { cwd, transcriptPath, conversa
 
   if (!inspection.destructive) {
     return { decision: "allow" };
+  }
+
+  if (options?.skipAntigenStore !== true && cwd) {
+    const sigs =
+      inspection.removedPrimitives.length > 0
+        ? inspection.removedPrimitives.map((p) => `circuit_breaker:${p}`)
+        : inspection.reasons.map((r) => `circuit_breaker:${r}`);
+    for (const sig of sigs) {
+      recordPersistentAntigen({
+        cwd,
+        gitRoot,
+        dataDir,
+        path: inspection.targetPath || "*",
+        signature: sig,
+        severity: 1.2,
+      });
+    }
   }
 
   const claimed = claimAutonomyTurnFlag({

@@ -12,7 +12,9 @@ import {
   resolveEffectiveConversationKey,
   updateSessionPollutionState,
 } from "./governance/handoff-store.mjs";
+import { extractNaturalText } from "./analyzer/stripper.mjs";
 import { evaluateThrashing } from "./governance/thrashing-detector.mjs";
+import { extractHomeostasisObservation, measureUnicodeScripts } from "./v1/homeostasis-guard.mjs";
 import {
   isDirectExecution,
   loadHookContext,
@@ -94,6 +96,7 @@ export function checkRealtimeThrashing({
   dataDir = resolvePluginDataDir(),
   governanceConfig = null,
   ledger = null,
+  pollutionState: existingPollutionState = null,
   toolUseId = "",
   failedCommand = "",
   failedExecution = false,
@@ -130,18 +133,33 @@ export function checkRealtimeThrashing({
     const turnConsecutiveVerifyFailures =
       (resolvedLedger.turnConsecutiveVerifyFailures ?? 0) + (unrecordedVerifyFailure ? 1 : 0);
 
-    if (conversationId) {
+    let pollutionState = existingPollutionState;
+    if (!pollutionState && conversationId) {
       const thresholds = {
         ...DEFAULT_POLLUTION_THRESHOLDS,
         ...(cfg?.pollutionThresholds && typeof cfg.pollutionThresholds === "object" ? cfg.pollutionThresholds : {}),
       };
+      const homeostasisObservation = extractHomeostasisObservation({
+        langPurity: 1,
+        turnExecutions: resolvedLedger.turnExecutions ?? [],
+        turnVerifyFailures,
+        turnConsecutiveVerifyFailures,
+        failedExecutionsInTurn,
+        maxSingleFileEdits: resolvedLedger.maxSingleFileEdits ?? 0,
+        inputTokens: tokens.inputTokens,
+        cacheReadTokens: tokens.cacheReadTokens,
+        hasCodeWrite: (resolvedLedger.turnCodeWrittenFiles?.size ?? 0) > 0,
+        thresholds,
+      });
       try {
-        updateSessionPollutionState({
+        pollutionState = updateSessionPollutionState({
           conversationId,
           turnStartStepIndex: resolvedLedger.turnStartStepIndex ?? 0,
           inputTokens: tokens.inputTokens,
+          cacheReadTokens: tokens.cacheReadTokens,
           failedExecutionsInTurn,
           maxSingleFileEdits: resolvedLedger.maxSingleFileEdits ?? 0,
+          homeostasisObservation,
           thresholds,
           dataDir,
         });
@@ -165,6 +183,13 @@ export function checkRealtimeThrashing({
       maxSameFileEdits: resolvedLedger.maxSingleFileEdits ?? 0,
       mostEditedFile: resolvedLedger.mostEditedFile ?? "",
       inputTokens: tokens.inputTokens,
+      homeostasis: pollutionState
+        ? {
+            status: pollutionState.homeostasisStatus,
+            score: pollutionState.homeostasisScore,
+            cusum: pollutionState.homeostasisCusum,
+          }
+        : null,
       thresholds: autonomyThresholds,
     });
     if (!thrashResult.thrashing) {
@@ -213,6 +238,7 @@ export function checkRealtimeThrashing({
 function evaluateAndLogPostInvocation(context, decision, options = {}) {
   let autoHandoffMessage = null;
   let canaryMessage = null;
+  let homeostasisWarningMessage = null;
   try {
     const { payload, transcriptPath, steps } = context;
     const dataDir = options.dataDir ?? resolvePluginDataDir();
@@ -253,18 +279,69 @@ function evaluateAndLogPostInvocation(context, decision, options = {}) {
         ...DEFAULT_POLLUTION_THRESHOLDS,
         ...(cfg?.pollutionThresholds && typeof cfg.pollutionThresholds === "object" ? cfg.pollutionThresholds : {}),
       };
+      const latestPlanner = [...steps].reverse().find((s) => s?.type === "PLANNER_RESPONSE");
+      const sampleText =
+        typeof latestPlanner?.content === "string" && latestPlanner.content.trim().length > 0
+          ? latestPlanner.content
+          : typeof latestPlanner?.thinking === "string"
+            ? latestPlanner.thinking
+            : "";
+      const naturalSample = sampleText ? extractNaturalText(sampleText) : "";
+      const scriptStats = naturalSample ? measureUnicodeScripts(naturalSample) : null;
+      const langPurity =
+        decision.action === "inject"
+          ? Math.min(0.4, scriptStats && scriptStats.naturalCharCount > 0 ? scriptStats.hangulRatio : 0.3)
+          : scriptStats && scriptStats.naturalCharCount >= 12
+            ? scriptStats.hangulRatio
+            : 1;
+      const homeostasisObservation = extractHomeostasisObservation({
+        langPurity,
+        turnExecutions: ledger?.turnExecutions ?? [],
+        turnVerifyFailures: ledger?.turnVerifyFailures ?? 0,
+        turnConsecutiveVerifyFailures: ledger?.turnConsecutiveVerifyFailures ?? 0,
+        failedExecutionsInTurn: ledger?.turnFailedExecutionCount ?? 0,
+        maxSingleFileEdits: ledger?.maxSingleFileEdits ?? 0,
+        inputTokens: tokens.inputTokens,
+        cacheReadTokens: tokens.cacheReadTokens,
+        hasCodeWrite: (ledger?.turnCodeWrittenFiles?.size ?? 0) > 0,
+        thresholds,
+      });
       try {
         pollutionState = updateSessionPollutionState({
           conversationId,
           turnStartStepIndex: ledger?.turnStartStepIndex ?? 0,
           inputTokens: tokens.inputTokens,
+          cacheReadTokens: tokens.cacheReadTokens,
           failedExecutionsInTurn: ledger?.turnFailedExecutionCount ?? 0,
           maxSingleFileEdits: ledger?.maxSingleFileEdits ?? 0,
+          homeostasisObservation,
           thresholds,
           dataDir,
         });
       } catch {
         // Lock timeout: keep going so preflight logging, autonomy and the audit record still run.
+      }
+      if (
+        autonomyMode === "smart" &&
+        sessionRole === "main" &&
+        pollutionState?.homeostasisStatus === "early_warning_csd"
+      ) {
+        try {
+          const effectiveCid = resolveEffectiveConversationKey(conversationId, cwd);
+          const turnKey = `${effectiveCid}:${ledger?.turnStartStepIndex ?? 0}`;
+          if (
+            claimAutonomyTurnFlag({
+              conversationId: effectiveCid,
+              flagName: "homeostasisWarningTurns",
+              turnKey,
+              dataDir,
+            }) === true
+          ) {
+            homeostasisWarningMessage =
+              `[항상성:조기경보] 세션 건강도 하락과 임계 감속(점수 ${pollutionState.homeostasisScore}, 분산 ${pollutionState.homeostasisCsd?.variance ?? 0}, 자기상관 ${pollutionState.homeostasisCsd?.lag1Autocorr ?? 0})이 감지되었습니다. 컨텍스트가 더 열화되기 전에 \`manage_handoff\`로 핵심 사실을 선제 증류하세요.`;
+          }
+        } catch {
+        }
       }
     }
 
@@ -286,6 +363,7 @@ function evaluateAndLogPostInvocation(context, decision, options = {}) {
         dataDir,
         governanceConfig: cfg,
         ledger,
+        pollutionState,
       });
     }
 
@@ -300,6 +378,15 @@ function evaluateAndLogPostInvocation(context, decision, options = {}) {
         langReason: decision.reason ?? (decision.action === "inject" ? "drifted" : "ok"),
         driftedFields: Array.isArray(decision.driftedFields) ? decision.driftedFields : [],
         pollutionAlert: Boolean(pollutionState?.pollutionAlert),
+        ...(pollutionState?.homeostasisStatus
+          ? {
+              homeostasis: {
+                status: pollutionState.homeostasisStatus,
+                score: pollutionState.homeostasisScore ?? null,
+                cusum: pollutionState.homeostasisCusum ?? null,
+              },
+            }
+          : {}),
         metrics: {
           inputTokens: tokens.inputTokens,
           cacheReadTokens: tokens.cacheReadTokens,
@@ -310,7 +397,7 @@ function evaluateAndLogPostInvocation(context, decision, options = {}) {
     );
   } catch {
   }
-  return [autoHandoffMessage, canaryMessage].filter(Boolean);
+  return [autoHandoffMessage, homeostasisWarningMessage, canaryMessage].filter(Boolean);
 }
 
 function loadContextWithLedger(stdinText) {

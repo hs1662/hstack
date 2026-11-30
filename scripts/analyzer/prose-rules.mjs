@@ -17,6 +17,11 @@ import {
   hasEnglishSentenceFiniteWord,
   measureLanguage,
 } from "./lexicon.mjs";
+import {
+  countForeignLatinClauseHits,
+  detectNonLatinScriptDrift,
+  isForeignLatinProseToken,
+} from "../v1/homeostasis-guard.mjs";
 import { buildAnalyzedLines, isShortEnglishProseMetrics, proseLinesOf, sumProseMetrics } from "./lines.mjs";
 import { extractNaturalText, stripSummarizerBoilerplate } from "./stripper.mjs";
 
@@ -94,7 +99,8 @@ function hasInlineEnglishSentence(proseLine, minLatinCharsForDrift, shortEnglish
     if (
       PROSE_OPENER_RE.test(sentence) ||
       hasEnglishSentenceFiniteWord(words) ||
-      hasEnglishProseFunctionWord(words)
+      hasEnglishProseFunctionWord(words) ||
+      countForeignLatinClauseHits(sentence, { europeanOnly: true }) >= 2
     ) {
       return true;
     }
@@ -107,19 +113,20 @@ function hasEnglishRunInPart(listParts, threshold) {
   for (let i = 0; i < listParts.length; i += 1) {
     const part = listParts[i];
     const tokens = part.match(PROSE_TOKEN_RE) ?? [];
-    const englishTokensInPart = tokens.filter((token) => token.charCodeAt(0) <= 127);
+    const englishTokensInPart = tokens.filter((token) => isForeignLatinProseToken(token));
     const englishCountInPart = englishTokensInPart.length;
     const partHasProseCue =
       PROSE_OPENER_RE.test(part.trim()) ||
       hasEnglishProseFunctionWord(englishTokensInPart) ||
-      hasEnglishSentenceFiniteWord(englishTokensInPart);
+      hasEnglishSentenceFiniteWord(englishTokensInPart) ||
+      countForeignLatinClauseHits(part, { europeanOnly: true }) >= 2;
     const isShortTokenItem = englishCountInPart <= 3 && !partHasProseCue;
 
     if (i > 0 && isShortTokenItem) {
       run = 0;
     }
     for (const token of tokens) {
-      if (token.charCodeAt(0) > 127) {
+      if (HAS_HANGUL_RE.test(token)) {
         run = 0;
         continue;
       }
@@ -164,6 +171,10 @@ export function analyzeField(field, rawText, options = {}) {
   const base = { field, rawLength: normalizedRaw.length, ...metrics };
   const lines = buildAnalyzedLines(naturalText);
 
+  if (detectNonLatinScriptDrift(metrics)) {
+    return { ...base, status: "drifted", driftReason: "non_latin_script_drift" };
+  }
+
   if (metrics.naturalCharCount < minNaturalChars) {
     if (metrics.latinCount >= minLatinCharsForDrift) {
       const proseMetrics = sumProseMetrics(proseLinesOf(lines));
@@ -177,7 +188,7 @@ export function analyzeField(field, rawText, options = {}) {
     return { ...base, status: "insufficient", driftReason: "none" };
   }
 
-  if (metrics.latinCount < minLatinCharsForDrift) {
+  if (metrics.foreignCount < minLatinCharsForDrift) {
     return { ...base, status: "korean", driftReason: "none" };
   }
 
@@ -189,7 +200,7 @@ export function analyzeField(field, rawText, options = {}) {
       proseMetrics !== null &&
       proseMetrics.hangulRatio >= minHangulRatio &&
       (proseMetrics.hangulCount >= minNaturalChars ||
-        (proseMetrics.hangulCount >= KOREAN_LINE_MIN_HANGUL && proseMetrics.latinCount < minLatinCharsForDrift));
+        (proseMetrics.hangulCount >= KOREAN_LINE_MIN_HANGUL && proseMetrics.foreignCount < minLatinCharsForDrift));
     if (!proseIsKorean) {
       return { ...base, status: "drifted", driftReason: "low_hangul_ratio" };
     }
@@ -207,6 +218,10 @@ export function analyzeField(field, rawText, options = {}) {
 
   if (hasEnglishWordRun(lines, englishRunWordThreshold)) {
     return { ...base, status: "drifted", driftReason: "english_run" };
+  }
+
+  if (metrics.latinCount >= 24 && countForeignLatinClauseHits(naturalText, { europeanOnly: true }) >= 3 && metrics.hangulRatio < 0.78) {
+    return { ...base, status: "drifted", driftReason: "embedded_foreign_clause" };
   }
 
   return { ...base, status: "korean", driftReason: "none" };

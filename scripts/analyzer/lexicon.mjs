@@ -1,4 +1,9 @@
 // Shared English lexicon (single bitmask dictionary) and common regexes.
+import {
+  HAS_HANGUL_SCRIPT_RE,
+  LATIN_WORD_UNICODE_RE,
+  measureUnicodeScripts,
+} from "../v1/homeostasis-guard.mjs";
 
 export const STOP = 1; // stopwords, matched only as ALL-CAPS tokens
 export const FUNCTION = 2; // English prose function words
@@ -65,16 +70,16 @@ export function isUpperStopword(word) {
   return word === word.toUpperCase() && hasWordFlag(word.toLowerCase(), STOP);
 }
 
-export const HANGUL_RE = /[\u1100-\u11FF\u3131-\u318E\uAC00-\uD7A3]/g;
-export const HANGUL_TOKEN_RE = /[\u1100-\u11FF\u3131-\u318E\uAC00-\uD7A3]+/g;
-export const HAS_HANGUL_RE = /[\u1100-\u11FF\u3131-\u318E\uAC00-\uD7A3]/;
-export const LATIN_RE = /[A-Za-z]/g;
-export const ENGLISH_WORD_RE = /[A-Za-z]+(?:['’-][A-Za-z]+)*/g;
+export const HANGUL_RE = /\p{Script=Hangul}/gu;
+export const HANGUL_TOKEN_RE = /\p{Script=Hangul}+/gu;
+export const HAS_HANGUL_RE = HAS_HANGUL_SCRIPT_RE;
+export const LATIN_RE = /\p{Script=Latin}/gu;
+export const ENGLISH_WORD_RE = LATIN_WORD_UNICODE_RE;
 export const EMBEDDED_LATIN_SPAN_RE =
-  /[A-Za-z]+(?:['’-][A-Za-z]+)*(?:(?:[ \t]+|[.!?][ \t]+|,[ \t]*)[A-Za-z]+(?:['’-][A-Za-z]+)*)*/g;
+  /\p{Script=Latin}+(?:['’-]\p{Script=Latin}+)*(?:(?:[ \t]+|[.!?][ \t]+|,[ \t]*)\p{Script=Latin}+(?:['’-]\p{Script=Latin}+)*)*/gu;
 export const ENGLISH_CONTRACTION_RE = /(?:n['’]t|['’](?:m|re|ve|ll|d))$/i;
-export const PROSE_TOKEN_RE = /[\u1100-\u11FF\u3131-\u318E\uAC00-\uD7A3]+|[A-Za-z]+(?:['’-][A-Za-z]+)*/g;
-export const SENTENCE_BOUNDARY_RE = /[A-Za-z]{2,}[.!?][ \t]+[A-Za-z]/;
+export const PROSE_TOKEN_RE = /\p{Script=Hangul}+|\p{Script=Latin}+(?:['’-]\p{Script=Latin}+)*/gu;
+export const SENTENCE_BOUNDARY_RE = /\p{Script=Latin}{2,}[.!?][ \t]+\p{Script=Latin}/u;
 export const PROSE_OPENER_RE =
   /^(?:i\s+(?:will|would|should|need|can|could|have|had|am|was|think|believe|see|found|checked|want|try)|i['’](?:ll|m|ve|d)\b|let\s+me\b|let['’]s\b|we\s+(?:need|should|can|will|must|have)\b|you\s+(?:can|should|need|will|must|may)\b|now\s+(?:i|let|we|the)\b|wait\b|okay\b|ok\b|sure\b|sorry\b|please\b|thank\b|here\s+(?:is|are)\b|this\s+(?:is|was|will|means|shows|looks)\b|that\s+(?:is|was|will|means)\b|it\s+(?:is|was|will|seems|looks)\b|there\s+(?:is|are|was|were)\b|the\s+(?:user|agent|model|system|file|code|error|issue|bug|previous|next|first|second)\b|(?:could|would|should|did|does|do|will|may|might)\s+not\b|(?:can|don|won|didn|doesn|couldn|wouldn|shouldn)['’]t\b|cannot\b|failed\s+to\b|unable\s+to\b)/i;
 
@@ -92,11 +97,7 @@ export function englishWords(text) {
 }
 
 export function measureLanguage(text) {
-  const hangulCount = countMatches(text, HANGUL_RE);
-  const latinCount = countMatches(text, LATIN_RE);
-  const naturalCharCount = hangulCount + latinCount;
-  const hangulRatio = naturalCharCount > 0 ? hangulCount / naturalCharCount : 0;
-  return { hangulCount, latinCount, naturalCharCount, hangulRatio };
+  return measureUnicodeScripts(text);
 }
 
 export function hasEnglishSentenceFiniteWord(words) {

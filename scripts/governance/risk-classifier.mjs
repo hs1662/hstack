@@ -219,7 +219,7 @@ function sumChangedLines(codeFiles, diffNumstat) {
   return total;
 }
 
-export function classifyRisk({ turnCodeWrittenFiles, gitLedger, config = null, numstatUnavailable = false } = {}) {
+export function classifyRisk({ turnCodeWrittenFiles, gitLedger, config = null, numstatUnavailable = false, antigenBoost = null } = {}) {
   const codeFiles =
     turnCodeWrittenFiles instanceof Set
       ? Array.from(turnCodeWrittenFiles)
@@ -236,6 +236,7 @@ export function classifyRisk({ turnCodeWrittenFiles, gitLedger, config = null, n
         tier: "TIER_1",
         reasons: ["numstat_unavailable"],
         matchedSensitiveFiles: [],
+        matchedAntigenFiles: [],
         changedLines: 0,
       };
     }
@@ -243,6 +244,7 @@ export function classifyRisk({ turnCodeWrittenFiles, gitLedger, config = null, n
       tier: "TIER_0",
       reasons: [],
       matchedSensitiveFiles: [],
+      matchedAntigenFiles: [],
       changedLines: 0,
     };
   }
@@ -275,11 +277,18 @@ export function classifyRisk({ turnCodeWrittenFiles, gitLedger, config = null, n
   if (isNumstatUnavailable) {
     reasons.push("numstat_unavailable");
   }
+  const matchedAntigenFiles = Array.isArray(antigenBoost?.matchedPaths)
+    ? antigenBoost.matchedPaths.filter((p) => codeFiles.includes(p))
+    : [];
+  if (antigenBoost?.escalate === true) {
+    reasons.push("antigen_memory_escalated");
+  }
 
   return {
     tier: reasons.length > 0 ? "TIER_1" : "TIER_0",
     reasons,
     matchedSensitiveFiles,
+    matchedAntigenFiles,
     changedLines,
   };
 }

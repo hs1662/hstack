@@ -24,9 +24,12 @@ import {
 import { resolveAuditEscalationMode } from "../governance/risk-classifier.mjs";
 import { runHamPlan } from "../ham/plan.mjs";
 import { computeTurnReceipt } from "../ham/receipt.mjs";
+import { readPlan } from "../ham/runs.mjs";
 import { isDirectExecution, resolvePluginDataDir } from "../hook-io.mjs";
 import { consumeMcpContext } from "../host/mcp-session.mjs";
 import { detectHost } from "../host/host-adapter.mjs";
+import { queryPersistentImmuneBoost, recordPersistentAntigen } from "../v1/antigen-store.mjs";
+import { computeOutcomeReward, extractTierContext } from "../v1/contextual-bandit.mjs";
 
 // Latest first. 2025-03-26 is what the Antigravity client sends; none of these needs batch requests from us.
 const SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -460,6 +463,19 @@ export function createMcpServerHandler(options = {}) {
 
   function finishVerifyCompletion(receipt, { publicArgs, ledger, gitLedger, testInfra, cwd, governanceConfig,
     auditEscalation, pollutionAlert, conversationKey, conversationId, ledgerScanMs, gitScanMs }) {
+    const effectiveDataDir = dataDir ?? resolvePluginDataDir();
+    let antigenBoost = null;
+    if (cwd && ledger.turnCodeWrittenFiles.size > 0) {
+      try {
+        antigenBoost = queryPersistentImmuneBoost({
+          cwd,
+          gitRoot: gitLedger.gitRoot || "",
+          dataDir: effectiveDataDir,
+          paths: [...ledger.turnCodeWrittenFiles],
+        });
+      } catch {
+      }
+    }
     const decision = decideGate(publicArgs, {
       ledger,
       gitLedger,
@@ -471,8 +487,30 @@ export function createMcpServerHandler(options = {}) {
       auditEscalation,
       pollutionAlert,
       receipt,
+      antigenBoost,
     });
     if (receipt) decision.receiptText = `HSTACK-RECEIPT v1 ${receipt.verdict} ${receipt.digest || "-"}\n${decision.receiptText}`;
+
+    // Record persistent antigens on gate rejections for code edits.
+    if (cwd && decision.verdict === "REJECT" && ledger.turnCodeWrittenFiles.size > 0) {
+      const relevantRules = (decision.blockedRules ?? []).filter((r) =>
+        r === "R8_AUDIT_REJECTED" || r === "R3_CONCEALED_FAILURE" || r === "R10_RECEIPT" || r === "R2_STALE_VERIFICATION",
+      );
+      if (relevantRules.length > 0) {
+        for (const filePath of [...ledger.turnCodeWrittenFiles].slice(0, 16)) {
+          for (const rule of relevantRules) {
+            recordPersistentAntigen({
+              cwd,
+              gitRoot: gitLedger.gitRoot || "",
+              dataDir: effectiveDataDir,
+              path: filePath,
+              signature: `gate_reject:${rule}`,
+              severity: rule === "R8_AUDIT_REJECTED" ? 1.5 : 1.0,
+            });
+          }
+        }
+      }
+    }
 
     // Stop dates later shell-made tree changes against the tree the last passing verify_completion saw.
     if (cwd && PASSING_VERDICTS.has(decision.verdict)) {
@@ -515,6 +553,50 @@ export function createMcpServerHandler(options = {}) {
       },
       dataDir,
     );
+
+    // Emit ham_outcome reward record for contextual bandit calibration when this turn had a ham plan.
+    try {
+      const turnPlan = readPlan(effectiveDataDir, conversationKey, ledger.turnStartStepIndex);
+      if (turnPlan) {
+        const startedMs = turnPlan.plannedAt ? Date.parse(turnPlan.plannedAt) : NaN;
+        const durationMs = Number.isFinite(startedMs) ? Math.max(0, Date.now() - startedMs) : 0;
+        const totalTokens =
+          (Number.isFinite(ledger.latestTokens.inputTokens) ? ledger.latestTokens.inputTokens : 0) +
+          (Number.isFinite(ledger.latestTokens.cacheReadTokens) ? ledger.latestTokens.cacheReadTokens : 0);
+        const passed = PASSING_VERDICTS.has(decision.verdict);
+        const rejectCount = ledger.turnGateAttempts.filter((a) => a.verdict === "REJECT").length + (passed ? 0 : 1);
+        const reward = computeOutcomeReward({
+          passed,
+          durationMs,
+          totalTokens,
+          conflictCount: 0,
+          retryCount: Math.max(0, attemptInTurn - 1),
+          rejectCount,
+        });
+        appendAuditRecord(
+          {
+            ts: new Date().toISOString(),
+            event: "ham_outcome",
+            eventType: "ham_outcome",
+            source: "verify_completion",
+            conversationId,
+            planId: turnPlan.planId,
+            tier: turnPlan.tier,
+            arm: turnPlan.bandit?.arm ?? "default",
+            context: turnPlan.bandit?.context ?? extractTierContext(turnPlan.quark, turnPlan.observed, turnPlan.metrics),
+            passed,
+            durationMs,
+            totalTokens,
+            conflictCount: 0,
+            retryCount: Math.max(0, attemptInTurn - 1),
+            rejectCount,
+            reward,
+          },
+          dataDir,
+        );
+      }
+    } catch {
+    }
 
     return {
       content: [{ type: "text", text: decision.receiptText }],

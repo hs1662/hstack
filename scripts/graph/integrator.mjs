@@ -15,6 +15,27 @@ import { readState, transaction } from "./wal-store.mjs";
 import { measureGate } from "./verify-gate.mjs";
 import { candidateLockReason, candidatePath, chainId, chainRefs, provision, release, sealIndexPath, tmpPath } from "./worktree.mjs";
 import { autoRelease, sealedEvidenceFile } from "./write-attempts.mjs";
+import { recordPersistentAntigen } from "../v1/antigen-store.mjs";
+
+function recordIntegratorAntigens(ctx, workspace, nodes, signature, severity = 1.0) {
+  const dataDir = ctx?.antigenDataDir || process.env.HSTACK_DATA_DIR || process.env.PLUGIN_DATA || "";
+  if (!dataDir || !workspace) return;
+  try {
+    for (const node of nodes) {
+      for (const relPath of (node?.writeScope ?? ["*"]).slice(0, 8)) {
+        recordPersistentAntigen({
+          cwd: workspace,
+          gitRoot: workspace,
+          dataDir,
+          path: relPath,
+          signature,
+          severity,
+        });
+      }
+    }
+  } catch {
+  }
+}
 
 const diverged = "ERR_INTEGRATION_DIVERGED", tampered = "ERR_REPO_CONFIG_TAMPERED", interaction = "ERR_BATCH_INTERACTION";
 const zero = oid => "0".repeat(oid.length);
@@ -249,13 +270,16 @@ async function gate(ctx, cid) {
         batch.checkReceiptIds.push((await put(io, { members, candidateId: cid, candidateCommit: cand.candidateCommit,
           verdict: ok ? "green" : "red", measuredUri: cand.measuredUri })).slice("cas://sha256/".length));
         const next = await decision(io, state, batch);
-        return next.probe ? listed(state, batch, membersOf(state, batch), { status: "bisecting" }) : resolve(state, io, batch, next);
+        return next.probe ? listed(state, batch, membersOf(state, batch), { status: "bisecting" }) : resolve(state, io, batch, next, ctx);
       }
       if (ok) return { ...listed(state, cand, live), receiptUri: cas(cand.checkReceiptIds[0]) };
       if (cand.state === "bisecting") return listed(state, cand, live, { status: "bisecting" });
       const node = live[0];
       Object.assign(node, { status: g.flaky ? "held_flaky" : "failed_logic", heldReason: g.flaky ? "ERR_FLAKY_GATE" : "ERR_GATE_FAILED" });
       node.receiptUri = await put(io, { candidateCommit: cand.candidateCommit, measuredUri: cand.measuredUri, reason: node.heldReason });
+      if (!g.flaky) {
+        recordIntegratorAntigens(ctx, state.workspace, [node], `gate_failed:${node.id}`, 1.0);
+      }
       if (g.flaky) {
         node.firstFailureUri = gateLogUri;
         node.diagnosticUris = await Promise.all(diagnostics.map(d => put(io, d)));
@@ -266,7 +290,7 @@ async function gate(ctx, cid) {
 }
 
 // Settle a finished bisection in the same transaction as its last verdict: blame, publish target, and who goes back to sealed.
-async function resolve(state, io, batch, d) {
+async function resolve(state, io, batch, d, ctx = null) {
   const nodes = membersOf(state, batch), size = nodes.length;
   const byKey = new Map();
   const latestGreenByKey = new Map();
@@ -303,6 +327,23 @@ async function resolve(state, io, batch, d) {
       n.status = "sealed";
       delete n.attempt.candidateId;
     }
+  }
+  if (d.outcome === "interaction" && blamedIds.length >= 2) {
+    recordIntegratorAntigens(
+      ctx,
+      state.workspace,
+      d.blame.map((i) => nodes[i]).filter(Boolean),
+      `interaction:${[...blamedIds].sort().join("+")}`,
+      1.3,
+    );
+  } else if (d.outcome === "culprit" && blamedIds.length >= 1) {
+    recordIntegratorAntigens(
+      ctx,
+      state.workspace,
+      d.blame.map((i) => nodes[i]).filter(Boolean),
+      `gate_failed:${blamedIds[0]}`,
+      1.0,
+    );
   }
   const status = (d.publish && target) ? "integrating" : d.outcome === "culprit" ? "failed_logic" : d.outcome === "baseline" ? "sealed" : "held_conflict";
   return listed(state, batch, nodes, { status, ...(d.outcome === "baseline" && { diagnostic: "baseline_red" }),

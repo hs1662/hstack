@@ -2563,6 +2563,7 @@ export function decideGate(input = {}, context = {}) {
       gitLedger,
       config: context.governanceConfig ?? null,
       numstatUnavailable: Boolean(ledger?.commitNumstatUnavailable || gitLedger?.numstatUnavailable),
+      antigenBoost: context.antigenBoost ?? null,
     });
   // An async audit still awaiting its answer has no verdict yet, so it is neither an audit nor an audit error.
   const allTurnAudits = Array.isArray(ledger.turnSubagentAudits) ? ledger.turnSubagentAudits.filter((audit) => !audit.pending) : [];

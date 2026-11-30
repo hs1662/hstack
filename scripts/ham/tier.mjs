@@ -1,6 +1,7 @@
 // Pure quark validation and tier decision. Callers measure the repository and pass it in as `observed`.
 import { createHash } from "node:crypto";
 import { compileGraph, covers, pathSet } from "../graph/admission.mjs";
+import { clampTierCalibration } from "../v1/contextual-bandit.mjs";
 
 export const MAX_QUARK_BYTES = 16_384;
 export const MAX_UNITS = 16;
@@ -151,9 +152,29 @@ export function toGraphSpec(quark) {
 }
 
 // observed: { scopeIsFile, sensitive, dirtyOverlap, spawn, localFs, gitRepo }, measured by the caller.
-export function decideTier(quark, observed) {
+// options.calibration (optional): bounded soft-threshold calibration from DR-05 contextual bandit.
+export function decideTier(quark, observed, options = {}) {
   const { units } = quark;
-  if (units.length === 0) return { tier: 0, reasons: ["noUnits"], metrics: null, missingGate: [], writeOverlap: [] };
+  const calibration = options?.calibration ? clampTierCalibration(options.calibration) : null;
+  const effectiveMin = calibration
+    ? {
+        units: GRAPH_MIN.units,
+        width: GRAPH_MIN.width,
+        f: calibration.minParallelFraction,
+        maxD: calibration.maxEdgeDensity,
+        minutes: calibration.minEstimatedMinutes,
+      }
+    : GRAPH_MIN;
+  if (units.length === 0) {
+    return {
+      tier: 0,
+      reasons: ["noUnits"],
+      metrics: null,
+      missingGate: [],
+      writeOverlap: [],
+      ...(calibration ? { calibration } : {}),
+    };
+  }
   const missingGate = units.filter((u) => !u.gateArgv).map((u) => u.id);
   const writeOverlap = [];
   for (let i = 0; i < units.length; i++) {
@@ -163,19 +184,20 @@ export function decideTier(quark, observed) {
   }
   let metrics = null;
   let compileError = null;
-  if (units.length >= GRAPH_MIN.units) {
+  if (units.length >= effectiveMin.units) {
     try {
       metrics = compileGraph(toGraphSpec(quark)).metrics;
     } catch (error) {
       compileError = error.code ?? "ERR_GRAPH";
     }
   }
+  // Hard invariants (units, width, missingGate, writeOverlap, dirtyOverlap, spawn, localFs, gitRepo) are never relaxed.
   const graphChecks = {
     units: units.length >= GRAPH_MIN.units,
     width: (metrics?.width ?? 0) >= GRAPH_MIN.width,
-    f: (metrics?.f ?? 0) >= GRAPH_MIN.f,
-    d: metrics !== null && metrics.d < GRAPH_MIN.maxD,
-    estimatedMinutes: (metrics?.estimatedMinutes ?? 0) >= GRAPH_MIN.minutes,
+    f: (metrics?.f ?? 0) >= effectiveMin.f,
+    d: metrics !== null && metrics.d < effectiveMin.maxD,
+    estimatedMinutes: (metrics?.estimatedMinutes ?? 0) >= effectiveMin.minutes,
     missingGate: missingGate.length === 0,
     writeOverlap: writeOverlap.length === 0,
     dirtyOverlap: observed.dirtyOverlap.length === 0,
@@ -184,7 +206,13 @@ export function decideTier(quark, observed) {
     gitRepo: observed.gitRepo === true,
   };
   const failed = Object.keys(graphChecks).filter((key) => !graphChecks[key]);
-  const base = { metrics, missingGate, writeOverlap, ...(compileError ? { compileError } : {}) };
+  const base = {
+    metrics,
+    missingGate,
+    writeOverlap,
+    ...(compileError ? { compileError } : {}),
+    ...(calibration ? { calibration } : {}),
+  };
   if (failed.length === 0) return { tier: 3, reasons: ["graph"], ...base };
   const scopes = units.flatMap((u) => u.writeScope);
   const deep = [

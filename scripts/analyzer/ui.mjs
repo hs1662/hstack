@@ -18,6 +18,7 @@ import {
   isUpperStopword,
   measureLanguage,
 } from "./lexicon.mjs";
+import { detectNonLatinScriptDrift } from "../v1/homeostasis-guard.mjs";
 import { extractNaturalText } from "./stripper.mjs";
 
 const KOREAN_LABEL_PREFIX_RE = /^\s*(?:\d+\s*)?[가-힣]{1,6}(?:\s+[가-힣]{1,6}){0,2}(?:\s*\d+)?\s*[:：\-–]\s*/;
@@ -137,6 +138,9 @@ function hasEnglishClauseInMixedText(natural) {
 }
 
 function isEnglishUiEntry(rawText) {
+  if (detectNonLatinScriptDrift(measureLanguage(extractNaturalText(rawText)))) {
+    return true;
+  }
   if (!HAS_HANGUL_RE.test(rawText)) {
     return isEnglishLabelDrift(rawText);
   }

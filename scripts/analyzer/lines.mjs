@@ -352,13 +352,16 @@ export function proseLinesOf(lines) {
 export function sumProseMetrics(proseLines) {
   let hangulCount = 0;
   let latinCount = 0;
+  let nonLatinForeignCount = 0;
   let wordCount = 0;
   for (const line of proseLines) {
     hangulCount += line.proseMetrics.hangulCount;
     latinCount += line.proseMetrics.latinCount;
+    nonLatinForeignCount += line.proseMetrics.nonLatinForeignCount ?? 0;
     wordCount += line.proseWordCount;
   }
-  const naturalCharCount = hangulCount + latinCount;
+  const foreignCount = latinCount + nonLatinForeignCount;
+  const naturalCharCount = hangulCount + foreignCount;
   const hangulRatio = naturalCharCount > 0 ? hangulCount / naturalCharCount : 0;
-  return { hangulCount, latinCount, naturalCharCount, hangulRatio, wordCount };
+  return { hangulCount, latinCount, nonLatinForeignCount, foreignCount, naturalCharCount, hangulRatio, wordCount };
 }
