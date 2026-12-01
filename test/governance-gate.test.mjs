@@ -168,6 +168,8 @@ test("독립 감사 보안 회귀 5종: 체인 셸 우회·Claude MCP 스푸핑�
   assert.equal(spoof.result.isError, true);
   // 3. HAM readScope/oracleScope 탈출 차단 및 ./a.js === a.js + 부모-자식(src vs src/a.mjs) 겹침 감지
   assert.equal(parseQuark({ goal: "x", units: [{ id: "u1", writeScope: ["src/a.mjs"], readScope: ["../secret"] }] }).code, "ERR_HAM_PATH_ESCAPE");
+  assert.equal(parseQuark({ goal: "x", units: [{ id: "u1", writeScope: ["/"] }] }).code, "ERR_HAM_PATH_ESCAPE");
+  assert.equal(parseQuark({ goal: "x", units: [{ id: "u1", writeScope: ["src/a.mjs"], readScope: ["///"] }] }).code, "ERR_HAM_PATH_ESCAPE");
   assert.equal(parseQuark({ goal: "x", units: [{ id: "u1", writeScope: ["./src/a.mjs"] }, { id: "u2", writeScope: ["src/a.mjs"] }] }).code, "ERR_HAM_SCOPE_OVERLAP");
   assert.equal(parseQuark({ goal: "x", units: [{ id: "u1", writeScope: ["src"] }, { id: "u2", writeScope: ["src/a.mjs"] }] }).code, "ERR_HAM_SCOPE_OVERLAP");
   assert.equal(parseQuark({ goal: "x", units: [{ id: "u1", writeScope: ["src/"] }, { id: "u2", writeScope: ["src/a.mjs"] }] }).code, "ERR_HAM_SCOPE_OVERLAP");

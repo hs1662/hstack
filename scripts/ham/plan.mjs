@@ -34,10 +34,12 @@ export function parseQuark(quark) {
     if (seenIds.has(id)) return err("ERR_HAM_DUPLICATE_UNIT", `중복 단위 ID: ${id}`);
     seenIds.add(id);
     const normScopes = (arr) => (Array.isArray(arr) ? arr.filter((p) => typeof p === "string" && p.trim()).map((p) => {
-      const n = posix.normalize(p.replace(/\\/g, "/")).replace(/^\.\//, "").replace(/\/+$/, "");
+      const s = p.replace(/\\/g, "/").trim();
+      if (s.startsWith("/") || /^[A-Za-z]:/.test(s)) return s;
+      const n = posix.normalize(s).replace(/^\.\//, "").replace(/\/+$/, "");
       return n || ".";
     }) : []);
-    const hasEscape = (arr) => arr.some((p) => !p || p.startsWith("/") || p === ".." || p.startsWith("../") || p.includes("\0"));
+    const hasEscape = (arr) => arr.some((p) => !p || p.startsWith("/") || /^[A-Za-z]:/.test(p) || p === ".." || p.startsWith("../") || p.includes("\0"));
     const writeScope = normScopes(u.writeScope);
     const readScope = normScopes(u.readScope);
     const oracleScope = normScopes(u.oracleScope);
