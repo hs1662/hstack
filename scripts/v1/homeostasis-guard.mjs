@@ -274,7 +274,9 @@ export function extractHomeostasisObservation({
   failedExecutionsInTurn = 0,
   maxSingleFileEdits = 0,
   inputTokens = null,
+  cacheCreationTokens = null,
   cacheReadTokens = null,
+  baselineContextTokens = null,
   hasCodeWrite = false,
   thresholds = {},
 } = {}) {
@@ -283,6 +285,14 @@ export function extractHomeostasisObservation({
     Number.isFinite(thresholds?.inputTokensWarning) && thresholds.inputTokensWarning > 0
       ? thresholds.inputTokensWarning
       : 120_000;
+  const dynamicLimit =
+    Number.isFinite(thresholds?.dynamicTokensWarning) && thresholds.dynamicTokensWarning > 0
+      ? thresholds.dynamicTokensWarning
+      : 80_000;
+  const hardLimit =
+    Number.isFinite(thresholds?.hardContextTokensWarning) && thresholds.hardContextTokensWarning > 0
+      ? thresholds.hardContextTokensWarning
+      : 200_000;
   const churnLimit =
     Number.isFinite(thresholds?.repeatedFileEditChurn) && thresholds.repeatedFileEditChurn > 0
       ? thresholds.repeatedFileEditChurn
@@ -304,8 +314,14 @@ export function extractHomeostasisObservation({
 
   const totalTokens =
     (typeof inputTokens === "number" && Number.isFinite(inputTokens) ? Math.max(0, inputTokens) : 0) +
+    (typeof cacheCreationTokens === "number" && Number.isFinite(cacheCreationTokens) ? Math.max(0, cacheCreationTokens) : 0) +
     (typeof cacheReadTokens === "number" && Number.isFinite(cacheReadTokens) ? Math.max(0, cacheReadTokens) : 0);
-  const contextPressure = clamp01(totalTokens / tokenLimit);
+  const hasBaseline = typeof baselineContextTokens === "number" && Number.isFinite(baselineContextTokens) && baselineContextTokens >= 0;
+  const contextPressure = hasBaseline
+    ? (totalTokens >= hardLimit
+        ? 1
+        : clamp01(Math.max(0, totalTokens - baselineContextTokens) / dynamicLimit))
+    : clamp01(totalTokens / tokenLimit);
 
   let verifyProgress = 1;
   if (hasCodeWrite) {

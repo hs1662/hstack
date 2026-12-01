@@ -1,5 +1,5 @@
 import { resolveAutonomyThresholds } from "./config.mjs";
-import { DEFAULT_AUTONOMY_THRESHOLDS } from "./constants.mjs";
+import { DEFAULT_AUTONOMY_THRESHOLDS, computeEffectiveContextTokens } from "./constants.mjs";
 
 export function evaluateThrashing({
   turnVerifyFailures = 0,
@@ -7,6 +7,9 @@ export function evaluateThrashing({
   maxSameFileEdits = 0,
   mostEditedFile = "",
   inputTokens = null,
+  cacheCreationTokens = null,
+  cacheReadTokens = null,
+  effectiveContextTokens = null,
   homeostasis = null,
   thresholds = DEFAULT_AUTONOMY_THRESHOLDS,
   config = null,
@@ -21,7 +24,10 @@ export function evaluateThrashing({
     ? Math.max(0, turnConsecutiveVerifyFailures)
     : 0;
   const sameFileEdits = Number.isFinite(maxSameFileEdits) ? Math.max(0, maxSameFileEdits) : 0;
-  const tokens = typeof inputTokens === "number" && Number.isFinite(inputTokens) ? inputTokens : null;
+  const tokens =
+    typeof effectiveContextTokens === "number" && Number.isFinite(effectiveContextTokens)
+      ? Math.max(0, effectiveContextTokens)
+      : computeEffectiveContextTokens({ inputTokens, cacheCreationTokens, cacheReadTokens });
 
   const reasons = [];
   if (verifyFailures >= resolved.thrashingVerifyFailures) {

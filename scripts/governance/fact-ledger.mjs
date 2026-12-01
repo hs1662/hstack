@@ -2829,6 +2829,12 @@ function extractTokenNumber(obj, keys) {
 function extractLatestTokens(parsed) {
   const usage = parsed.usage ?? parsed.tokenUsage ?? parsed.token_usage ?? parsed;
   const inputTokens = extractTokenNumber(usage, ["inputTokens", "input_tokens", "promptTokens", "prompt_tokens"]);
+  const cacheCreationTokens = extractTokenNumber(usage, [
+    "cacheCreationTokens",
+    "cache_creation_tokens",
+    "cacheCreationInputTokens",
+    "cache_creation_input_tokens",
+  ]);
   const cacheReadTokens = extractTokenNumber(usage, [
     "cacheReadTokens",
     "cache_read_tokens",
@@ -2841,10 +2847,12 @@ function extractLatestTokens(parsed) {
     "completionTokens",
     "completion_tokens",
   ]);
-  if (inputTokens === null && cacheReadTokens === null && outputTokens === null) {
+  if (inputTokens === null && cacheCreationTokens === null && cacheReadTokens === null && outputTokens === null) {
     return null;
   }
-  return { inputTokens, cacheReadTokens, outputTokens };
+  return cacheCreationTokens !== null
+    ? { inputTokens, cacheCreationTokens, cacheReadTokens, outputTokens }
+    : { inputTokens, cacheReadTokens, outputTokens };
 }
 
 const WRITE_PROBE_MAX_BYTES = 1024 * 1024;
@@ -2890,6 +2898,7 @@ function createEmptyLedger(transcriptAvailable = false) {
     turnWorkerCompleted: false,
     turnWorkerConversationIds: [],
     latestTokens: { inputTokens: null, cacheReadTokens: null, outputTokens: null },
+    latestPlannerStepIndex: null,
     gateBlockedThisTurn: false,
     commitNumstatUnavailable: false,
     turnCommittedFiles: new Set(),
@@ -3083,6 +3092,9 @@ function scanTranscriptToLedger(filePath, cwd, gitRoot, onUserInput = null, turn
         seenFirstPlannerResponse = true;
         seenGenericInCurrentPlanner = false;
         pendingCalls = [];
+        if (typeof stepIndex === "number" && Number.isFinite(stepIndex)) {
+          ledger.latestPlannerStepIndex = stepIndex;
+        }
         const tokens = extractLatestTokens(parsed);
         if (tokens) {
           ledger.latestTokens = tokens;

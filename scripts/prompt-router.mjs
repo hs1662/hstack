@@ -14,15 +14,20 @@ import {
   INJECT_TURN_BUDGET_BYTES,
   KOREAN_THINKING_ANCHOR_MESSAGE,
   PROMPT_ROUTE_SYSTEM_MESSAGE,
+  buildProactiveOffloadSystemMessage,
+  computeEffectiveContextTokens,
 } from "./governance/constants.mjs";
 import {
   detectSessionRoleFromUserInput,
   readFactLedgerAndSteps,
   readTurnLedger,
+  resolveGitRootFast,
   snapshotWorkingTree,
 } from "./governance/fact-ledger.mjs";
 import {
   claimAutonomyTurnFlag,
+  formatAutoCheckpointSummary,
+  readAutoCheckpoint,
   readSessionState,
   resolveEffectiveConversationKey,
   saveTurnSnapshot,
@@ -78,6 +83,30 @@ const MASSIVE_ARCH_RE =
 
 const LEADING_REVIEW_CONTEXT_RE =
   /(?:깔끔하지\s*않|맞지|낫지\s*않|괜찮을까|어떨까|바꾸자|바꿔\s*줘|걷어내자|빼고|설계\s*검토|타당성(?:만)?\s*검토|단순화해서|바로\s*수정해\s*줘)/;
+
+const WORK_INTENT_RE =
+  /(?:수정|구현|개발|작성|추가|고쳐|고치|리팩터링|적용|해결|점검|분석|최적화|개선|교체|분리|정리|통합|테스트|빌드|배포|fix|implement|refactor|build|debug|update|add|migrate|deploy)/i;
+const SIMPLE_QUESTION_ENDING_RE = /(?:\?|뭐야|뭔가|왜\s*(?:그래|뜬|보여|나와|그러)|알려\s*줘|설명해\s*줘|궁금해|어때|가능해)\s*$/;
+
+export function shouldAutoOffloadTurn(promptText) {
+  if (typeof promptText !== "string") {
+    return false;
+  }
+  const trimmed = promptText.trim();
+  if (trimmed.length === 0 || SLASH_COMMAND_BYPASS_RE.test(trimmed)) {
+    return false;
+  }
+  if (/^\/[a-z0-9:_-]+$/i.test(trimmed)) {
+    return false;
+  }
+  if (!WORK_INTENT_RE.test(trimmed)) {
+    return false;
+  }
+  if (trimmed.length < 48 && SIMPLE_QUESTION_ENDING_RE.test(trimmed) && !/(?:수정|구현|개발|고쳐|적용|추가|리팩터링|fix|implement|refactor)/i.test(trimmed)) {
+    return false;
+  }
+  return true;
+}
 
 export function shouldAutoChallengePrompt(promptText) {
   if (typeof promptText !== "string") {
@@ -214,7 +243,15 @@ export function handlePreInvocation(stdinText, options = {}) {
       rawThresholds && typeof rawThresholds === "object" && Number.isFinite(rawThresholds.inputTokensWarning)
         ? rawThresholds.inputTokensWarning
         : DEFAULT_POLLUTION_THRESHOLDS.inputTokensWarning;
-    const totalContextTokens = (ledger?.latestTokens?.inputTokens ?? 0) + (ledger?.latestTokens?.cacheReadTokens ?? 0);
+    const dynamicLimit =
+      rawThresholds && typeof rawThresholds === "object" && Number.isFinite(rawThresholds.dynamicTokensWarning)
+        ? rawThresholds.dynamicTokensWarning
+        : DEFAULT_POLLUTION_THRESHOLDS.dynamicTokensWarning;
+    const hardLimit =
+      rawThresholds && typeof rawThresholds === "object" && Number.isFinite(rawThresholds.hardContextTokensWarning)
+        ? rawThresholds.hardContextTokensWarning
+        : DEFAULT_POLLUTION_THRESHOLDS.hardContextTokensWarning;
+    const totalContextTokens = computeEffectiveContextTokens(ledger?.latestTokens ?? null) ?? 0;
     const isHighContext = Boolean(sessionState?.pollutionAlert) || totalContextTokens >= threshold;
     if (isHighContext) {
       const claimedAnchor = claimAutonomyTurnFlag({
@@ -227,6 +264,54 @@ export function handlePreInvocation(stdinText, options = {}) {
         injectSteps.push({
           systemMessage: {
             systemMessage: KOREAN_THINKING_ANCHOR_MESSAGE,
+          },
+        });
+      }
+    }
+
+    const hamCheck = opensTurn ? safeDetectHam(rawPrompt, options?.detectHamTrigger) : null;
+    const hamModeCheck = hamCheck && hamCheck.mode !== "none" ? resolveHamMode(dataDir, governanceConfig) : "off";
+    const hamActive =
+      hamCheck?.mode === "explicit"
+        ? hamModeCheck !== "off"
+        : hamCheck?.mode === "natural" && hamModeCheck === "auto";
+    const effectiveTokens = sessionState?.effectiveContextTokens ?? totalContextTokens;
+    const dynamicTokens = sessionState?.dynamicContextTokens ?? 0;
+    const needsAutonomousOffload =
+      effectiveTokens >= hardLimit ||
+      dynamicTokens >= dynamicLimit ||
+      sessionState?.homeostasisStatus === "early_warning_csd" ||
+      sessionState?.homeostasisStatus === "distill_required" ||
+      sessionState?.languageCanary?.status === "handoff_required";
+
+    if (
+      opensTurn &&
+      !hamActive &&
+      resolveAutonomyMode(dataDir, governanceConfig) === "smart" &&
+      needsAutonomousOffload &&
+      shouldAutoOffloadTurn(rawPrompt)
+    ) {
+      const claimedOffload = claimAutonomyTurnFlag({
+        conversationId: effectiveCid,
+        flagName: "proactiveOffloadTurns",
+        turnKey,
+        dataDir,
+      });
+      if (claimedOffload === true) {
+        const gitRoot = cwd ? resolveGitRootFast(cwd) : "";
+        const ckpt = cwd ? readAutoCheckpoint({ cwd, gitRoot, dataDir }) : null;
+        const checkpointSummary = formatAutoCheckpointSummary(ckpt);
+        audit({
+          event: "autonomy_event",
+          eventType: "autonomy_event",
+          kind: "proactive_offload",
+          effectiveContextTokens: effectiveTokens,
+          dynamicContextTokens: dynamicTokens,
+          hasAutoCheckpoint: Boolean(ckpt),
+        });
+        injectSteps.push({
+          systemMessage: {
+            systemMessage: buildProactiveOffloadSystemMessage({ checkpointSummary }),
           },
         });
       }

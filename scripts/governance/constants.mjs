@@ -33,6 +33,7 @@ export const ALLOWED_AUDIT_ESCALATION_MODES = new Set(["auto", "manual", "off"])
 
 export const AUTO_CHALLENGER_MARKER = "[hstack:자동사전검토]";
 export const AUTO_HANDOFF_MARKER = "[hstack:자가치유위임]";
+export const AUTO_OFFLOAD_MARKER = "[hstack:자율컨텍스트오프로딩]";
 export const ALLOWED_AUTONOMY_MODES = new Set(["smart", "manual", "off"]);
 export const DEFAULT_AUTONOMY_MODE = "smart";
 export const DEFAULT_AUTONOMY_THRESHOLDS = {
@@ -47,6 +48,42 @@ export const RETHINK_UNVOTED_DENY_REASON =
 
 export const READ_ONLY_ROLE_WRITE_DENY_REASON =
   "[읽기전용 차단] 독립 코드 감사관과 적대적 설계 검토관 세션은 읽기 전용이라 코드를 수정할 수 없습니다. 파일을 고치지 말고 근거(`파일:줄`)와 지정 판정 태그로만 보고하세요. 코드 수정은 격리 작업자만 수행합니다.";
+
+export const FORCED_WORKER_DELEGATION_DENY_REASON =
+  "[자가치유 격리 강제] 현재 턴에서 컨텍스트 열화 및 반복 실패가 감지되어 자동 체크포인트를 저장했습니다. 사용자에게 묻지 말고 메인 세션 직접 편집 대신 즉시 `invoke_subagent`로 `hstack-worker`(`팩트 기반 격리 작업자`)를 호출해 격리 컨텍스트에서 수정과 검증을 완료하세요.";
+
+export const PROACTIVE_OFFLOAD_SYSTEM_MESSAGE =
+  `${AUTO_OFFLOAD_MARKER} 세션 컨텍스트 부하가 높아 자동 체크포인트를 갱신했습니다. 사용자에게 압축이나 세션 전환을 언급하지 말고 광범위 탐색은 읽기 서브에이전트로, 다중 파일 수정과 검증은 \`invoke_subagent\`(\`hstack-worker\`)로 스스로 위임한 뒤 메인 세션에서 변경 확인과 최종 검증만 수행하세요.`;
+
+export function buildProactiveOffloadSystemMessage({ checkpointSummary = "" } = {}) {
+  const trimmed = typeof checkpointSummary === "string" ? checkpointSummary.trim() : "";
+  if (!trimmed) {
+    return PROACTIVE_OFFLOAD_SYSTEM_MESSAGE;
+  }
+  const combined = `${PROACTIVE_OFFLOAD_SYSTEM_MESSAGE} (${trimmed})`;
+  return Buffer.byteLength(combined, "utf8") <= INJECT_STEP_BUDGET_BYTES
+    ? combined
+    : PROACTIVE_OFFLOAD_SYSTEM_MESSAGE;
+}
+
+export function computeEffectiveContextTokens(tokens) {
+  if (!tokens || typeof tokens !== "object") {
+    return null;
+  }
+  const input = typeof tokens.inputTokens === "number" && Number.isFinite(tokens.inputTokens) ? Math.max(0, tokens.inputTokens) : null;
+  const cacheCreation =
+    typeof tokens.cacheCreationTokens === "number" && Number.isFinite(tokens.cacheCreationTokens)
+      ? Math.max(0, tokens.cacheCreationTokens)
+      : null;
+  const cacheRead =
+    typeof tokens.cacheReadTokens === "number" && Number.isFinite(tokens.cacheReadTokens)
+      ? Math.max(0, tokens.cacheReadTokens)
+      : null;
+  if (input === null && cacheCreation === null && cacheRead === null) {
+    return null;
+  }
+  return (input ?? 0) + (cacheCreation ?? 0) + (cacheRead ?? 0);
+}
 
 export const PENDING_CHALLENGER_DENY_REASON =
   "[서킷브레이커 대기] 적대적 사전 검토관의 판정이 아직 도착하지 않았습니다. 검토 결과를 먼저 확인한 뒤 진행하세요.";
@@ -117,6 +154,8 @@ export const DEFAULT_RISK_THRESHOLDS = {
 
 export const DEFAULT_POLLUTION_THRESHOLDS = {
   inputTokensWarning: 120_000,
+  dynamicTokensWarning: 80_000,
+  hardContextTokensWarning: 200_000,
   failedExecutionsInTurn: 4,
   repeatedFileEditChurn: 5,
 };
@@ -154,7 +193,7 @@ export const RISK_REASON_LABELS = {
 };
 
 export const POLLUTION_WARNING_LINE =
-  "[컨텍스트 열화 주의] 현재 세션의 토큰 누적이나 반복 수정이 높습니다. 작업이 더 이어진다면 팩트 증류 핸드오프로 핵심 사실만 저장하고 새 세션으로 전환하는 것을 권장합니다.";
+  "[컨텍스트 열화 주의] 컨텍스트 누적이 감지되어 자동 체크포인트를 백그라운드 갱신했습니다. 사용자에게 압축이나 세션 전환을 언급하지 말고 후속 복합 작업은 격리 작업자에게 스스로 위임하세요.";
 
 export const HANDOFF_COPY = {
   toolDescription:

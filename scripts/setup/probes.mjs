@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertLocalFs } from "../graph/fs-guard.mjs";
-import { HAM_EXPLICIT_MESSAGE, HAM_NATURAL_MESSAGE, KOREAN_THINKING_ANCHOR_MESSAGE, PROMPT_ROUTE_SYSTEM_MESSAGE,
+import { HAM_EXPLICIT_MESSAGE, HAM_NATURAL_MESSAGE, KOREAN_THINKING_ANCHOR_MESSAGE, PROACTIVE_OFFLOAD_SYSTEM_MESSAGE, PROMPT_ROUTE_SYSTEM_MESSAGE,
   INJECT_STEP_BUDGET_BYTES, INJECT_TURN_BUDGET_BYTES } from "../governance/constants.mjs";
 import { isHostGeneratedPrompt } from "../host/claude-transcript.mjs";
 import { detectHost, resolveClaudeConfigDir, resolveHostPaths } from "../host/host-adapter.mjs";
@@ -230,7 +230,7 @@ async function D7(ctx) {
 }
 async function D8(ctx) {
   const maxHam = Math.max(...[HAM_EXPLICIT_MESSAGE, HAM_NATURAL_MESSAGE].map(s => Buffer.byteLength(s)));
-  const steps = [maxHam, ...[KOREAN_THINKING_ANCHOR_MESSAGE, PROMPT_ROUTE_SYSTEM_MESSAGE].map(s => Buffer.byteLength(s))];
+  const steps = [maxHam, ...[KOREAN_THINKING_ANCHOR_MESSAGE, PROACTIVE_OFFLOAD_SYSTEM_MESSAGE, PROMPT_ROUTE_SYSTEM_MESSAGE].map(s => Buffer.byteLength(s))];
   const total = steps.reduce((a, b) => a + b, 0), max = Math.max(...steps);
   const chars = [...await readFile(join(ctx.checkout, "rules/AGENTS.md"), "utf8")].length;
   return (max <= INJECT_STEP_BUDGET_BYTES && total <= INJECT_TURN_BUDGET_BYTES && chars <= 10000 ? pass : fail)(`최대 ${max} B, 합계 ${total} B, 규칙 ${chars}자`);

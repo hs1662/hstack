@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { analyzeField } from "../scripts/analyzer.mjs";
@@ -8,7 +8,7 @@ import { readTurnLedger } from "../scripts/governance/fact-ledger.mjs";
 import * as handoffStore from "../scripts/governance/handoff-store.mjs";
 import { evaluateThrashing } from "../scripts/governance/thrashing-detector.mjs";
 import { parseClaudeTranscript } from "../scripts/host/claude-transcript.mjs";
-import { handlePostInvocation } from "../scripts/post-invocation.mjs";
+import { checkRealtimeThrashing, handlePostInvocation } from "../scripts/post-invocation.mjs";
 import { handlePreToolGate } from "../scripts/pre-tool-gate.mjs";
 import { handlePreInvocation } from "../scripts/prompt-router.mjs";
 import { extractHomeostasisObservation } from "../scripts/v1/homeostasis-guard.mjs";
@@ -373,8 +373,10 @@ describe("autonomous context control & accurate token accounting", () => {
         conversationId: cid,
         transcriptPath,
         cwd: repo,
-        tool_name: "edit_file",
-        tool_input: { Path: targetFile, Target: "export const x = 1;", Replacement: "export const x = 2;" },
+        toolCall: {
+          name: "edit_file",
+          args: { Path: targetFile, Target: "export const x = 1;", Replacement: "export const x = 2;" },
+        },
       }),
       { dataDir },
     );
@@ -409,11 +411,105 @@ describe("autonomous context control & accurate token accounting", () => {
         conversationId: cid,
         transcriptPath: transcriptWithWorker,
         cwd: repo,
-        tool_name: "edit_file",
-        tool_input: { Path: targetFile, Target: "export const x = 1;", Replacement: "export const x = 2;" },
+        toolCall: {
+          name: "edit_file",
+          args: { Path: targetFile, Target: "export const x = 1;", Replacement: "export const x = 2;" },
+        },
       }),
       { dataDir },
     );
     assert.equal(allowedAfterWorker.decision, "allow");
+  });
+
+  it("hardens auto-checkpoint against symlinks, excludes it from list/clear, matches gitRoot from subdirs, and deduplicates realtime thrashing stepIndex", () => {
+    const dataDir = createTempDir("hstack-audit-hardening-data-");
+    const repo = createTempDir("hstack-audit-hardening-repo-");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    const subDir = join(repo, "packages", "sub");
+    mkdirSync(subDir, { recursive: true });
+
+    // 1. auto-checkpoint is excluded from listHandoffSnapshots and survives clearHandoffSnapshots
+    handoffStore.saveAutoCheckpoint({
+      cwd: repo,
+      conversationId: "conv-sub",
+      gitLedger: { gitRoot: repo, gitBranch: "main", gitHead: "1112223", gitDirtyFiles: new Set(["packages/sub/a.mjs"]) },
+      dataDir,
+    });
+    const listed = handoffStore.listHandoffSnapshots({ cwd: repo, gitLedger: { gitRoot: repo }, dataDir });
+    assert.equal(listed.items.length, 0);
+    handoffStore.clearHandoffSnapshots({ cwd: repo, gitLedger: { gitRoot: repo }, dataDir });
+    assert.ok(handoffStore.readAutoCheckpoint({ cwd: subDir, gitRoot: repo, dataDir }));
+
+    // 2. symlink target for auto-checkpoint.json is rejected fail-closed
+    const symlinkRepo = createTempDir("hstack-audit-symlink-");
+    const wk = handoffStore.computeWorkspaceKey(symlinkRepo, "");
+    const wsDir = join(dataDir, "handoffs", wk);
+    mkdirSync(wsDir, { recursive: true });
+    const decoy = join(symlinkRepo, "decoy.txt");
+    writeFileSync(decoy, "untouched");
+    symlinkSync(decoy, join(wsDir, "auto-checkpoint.json"));
+    const blocked = handoffStore.saveAutoCheckpoint({ cwd: symlinkRepo, conversationId: "conv-sym", dataDir });
+    assert.equal(blocked, null);
+    assert.equal(readFileSync(decoy, "utf8"), "untouched");
+
+    // 3. PreInvocation from git subdir finds auto-checkpoint saved at gitRoot
+    const transcriptPath = join(subDir, "transcript.jsonl");
+    writeFileSync(
+      transcriptPath,
+      toJsonl([
+        { step_index: 0, type: "USER_INPUT", content: "초기" },
+        { step_index: 1, type: "PLANNER_RESPONSE", content: "진행", input_tokens: 10_000, cache_read_tokens: 210_000 },
+      ]),
+    );
+    const subPre = handlePreInvocation(
+      JSON.stringify({
+        hookEventName: "PreInvocation",
+        conversationId: "conv-subdir-pre",
+        transcriptPath,
+        cwd: subDir,
+        lastUserInput: "하위 패키지 버그 수정하고 테스트 추가해",
+      }),
+      { dataDir },
+    );
+    const subMsg = (subPre.injectSteps ?? []).map((s) => s.systemMessage?.systemMessage ?? "").join("\n");
+    assert.ok(subMsg.includes("브랜치 main"));
+
+    // 4. readAutoCheckpoint returns null (never throws) when handoffs dir is corrupted by a file
+    const badDataDir = createTempDir("hstack-audit-bad-dir-");
+    writeFileSync(join(badDataDir, "handoffs"), "not-a-dir");
+    assert.equal(handoffStore.readAutoCheckpoint({ cwd: repo, gitRoot: repo, dataDir: badDataDir }), null);
+
+    // 5. checkRealtimeThrashing forwards latestPlannerStepIndex so homeostasis.step is not double-incremented
+    const rtTranscript = join(repo, "rt-transcript.jsonl");
+    writeFileSync(
+      rtTranscript,
+      toJsonl([
+        { step_index: 0, type: "USER_INPUT", content: "테스트 고쳐줘" },
+        { step_index: 5, type: "PLANNER_RESPONSE", content: "실행", input_tokens: 4_000, cache_read_tokens: 90_000 },
+      ]),
+    );
+    checkRealtimeThrashing({
+      conversationId: "conv-rt-dedup",
+      cwd: repo,
+      transcriptPath: rtTranscript,
+      dataDir,
+      failedExecution: true,
+      failedCommand: "node --test",
+      toolUseId: "call-1",
+    });
+    const rtAfter1 = handoffStore.readSessionState("conv-rt-dedup", dataDir);
+    checkRealtimeThrashing({
+      conversationId: "conv-rt-dedup",
+      cwd: repo,
+      transcriptPath: rtTranscript,
+      dataDir,
+      failedExecution: true,
+      failedCommand: "node --test",
+      toolUseId: "call-2",
+    });
+    const rtAfter2 = handoffStore.readSessionState("conv-rt-dedup", dataDir);
+    assert.equal(rtAfter1?.lastHomeostasisStepIndex, 5);
+    assert.equal(rtAfter1?.homeostasis?.step, 1);
+    assert.equal(rtAfter2?.homeostasis?.step, 1);
   });
 });

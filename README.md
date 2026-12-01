@@ -81,7 +81,7 @@ For an eligible plan (observed tier 2 or higher), run `node "$PLUGIN_ROOT/script
 	- `PreToolUse` (`scripts/pre-tool-gate.mjs`) intercepts `invoke_subagent` for `hstack-auditor`, `hstack-challenger`, and `hstack-worker` to inject Korean role labels, session role markers (`[hstack:독립감사]`, `[hstack:사전검토]`, `[hstack:격리작업]`), workspace path, and transcript anchors.
 - Fact-distilled cross-session handoff (`skills/hstack-handoff/SKILL.md`, `agents/hstack-worker.md`, `scripts/governance/handoff-store.mjs`):
 	- Eager MCP tool `mcp_hstack_gate_manage_handoff` (`manage_handoff`) supports `save`, `load`, and `list` actions per workspace key (`computeWorkspaceKey`), combining distilled facts (`objective`, `verified_facts`, `failed_approaches`, `remaining_tasks`, `open_risks`) with machine evidence (Git branch, HEAD, dirty files, read/written files, verification runs) and flagging stale working trees on load.
-	- Context pollution tracking (`updateSessionPollutionState` in `scripts/post-invocation.mjs`) monitors `inputTokens`, failed executions in turn, and repeated single-file edit churn, appending a non-blocking `[컨텍스트 열화 주의]` notice to gate receipts when thresholds trip.
+	- Autonomous context control (`scripts/governance/handoff-store.mjs`, `scripts/post-invocation.mjs`, `scripts/prompt-router.mjs`, `scripts/pre-tool-gate.mjs`): tracks single-snapshot `effectiveContextTokens` (`inputTokens + cacheCreationTokens + cacheReadTokens`) and baseline-relative `dynamicContextTokens` (auto-clearing after `/compact`), silently persists `auto-checkpoint.json` without overwriting manual `latest.json`, routes high-context work turns via `PreInvocation` proactive offload, and enforces `hstack-worker` delegation in `PreToolUse` on thrashing turns with zero user prompts.
 
 ## Dual-host surface
 
@@ -270,11 +270,13 @@ When `PLUGIN_DATA` or `HSTACK_DATA_DIR` is set, that directory takes precedence.
 | `autonomyThresholds.destructiveDeleteLines` | positive integer | `25` | Net deleted lines threshold on `TIER_1` sensitive files (or 40%+ shrink on overwrites) to trip the circuit breaker. |
 | `autonomyThresholds.thrashingVerifyFailures` | positive integer | `4` | Total verification failures per turn threshold for self-healing handoff. |
 | `autonomyThresholds.thrashingSameFileEdits` | positive integer | `5` | Single-file edit churn threshold (combined with `>= 2` verification failures) for self-healing handoff. |
-| `autonomyThresholds.thrashingHighTokens` | positive integer | `150000` | `inputTokens` threshold (combined with `>= 2` consecutive verification failures) for self-healing handoff. |
+| `autonomyThresholds.thrashingHighTokens` | positive integer | `150000` | Effective context token (`inputTokens + cacheCreationTokens + cacheReadTokens`) threshold (combined with `>= 2` consecutive verification failures) for self-healing handoff. |
 | `riskThresholds.minCodeFiles` | positive integer | `4` | Minimum modified code files to classify as `TIER_1` (`large_file_count`). |
 | `riskThresholds.minChangedLines` | positive integer | `150` | Minimum added plus deleted code lines to classify as `TIER_1` (`large_diff_lines`). |
 | `sensitivePatterns` | `string[]` (max 50) | Built-in list | Optional custom case-insensitive regex strings overriding default sensitive path patterns. |
-| `pollutionThresholds.inputTokensWarning` | integer | `120000` | Input token threshold for `pollutionAlert`. |
+| `pollutionThresholds.inputTokensWarning` | integer | `120000` | Uncached input token (`inputTokens + cacheCreationTokens` when `cacheReadTokens=0`) threshold for `pollutionAlert`. |
+| `pollutionThresholds.dynamicTokensWarning` | integer | `80000` | Baseline-relative dynamic growth (`dynamicContextTokens`) threshold for `pollutionAlert` and proactive offload. |
+| `pollutionThresholds.hardContextTokensWarning` | integer | `200000` | Absolute effective context token (`effectiveContextTokens`) hard ceiling threshold. |
 | `pollutionThresholds.failedExecutionsInTurn` | integer | `4` | Failed execution count per turn threshold for `pollutionAlert`. |
 | `pollutionThresholds.repeatedFileEditChurn` | integer | `5` | Repeated edits to a single file per turn threshold for `pollutionAlert`. |
 

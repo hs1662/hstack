@@ -81,7 +81,7 @@
 	- `PreToolUse` (`scripts/pre-tool-gate.mjs`)는 `hstack-auditor`, `hstack-challenger`, `hstack-worker`에 대한 `invoke_subagent` 호출을 가로채 한국어 역할명, 세션 역할 마커(`[hstack:독립감사]`, `[hstack:사전검토]`, `[hstack:격리작업]`), 작업 경로, 트랜스크립트 앵커를 자동 주입합니다.
 - 팩트 증류 컨텍스트 핸드오프(`skills/hstack-handoff/SKILL.md`, `agents/hstack-worker.md`, `scripts/governance/handoff-store.mjs`):
 	- 즉시 로드 MCP 도구 `mcp_hstack_gate_manage_handoff` (`manage_handoff`)가 작업 공간 키(`computeWorkspaceKey`) 단위로 `save`, `load`, `list`를 지원합니다. 증류된 팩트(`objective`, `verified_facts`, `failed_approaches`, `remaining_tasks`, `open_risks`)와 기계 근거(Git 브랜치·HEAD·변경 파일, 열람·수정 파일, 검증 기록)를 결합해 저장하고, 불러올 때 작업 트리 변동이 있으면 `[작업 트리 변동 감지]` 경고를 표시합니다.
-	- 컨텍스트 오염 추적(`scripts/post-invocation.mjs`의 `updateSessionPollutionState`)은 `inputTokens`, 턴 내 실패 실행 횟수, 단일 파일 반복 수정 횟수를 감시해 임계치 초과 시 완료 검증 영수증에 `[컨텍스트 열화 주의]` 안내를 덧붙입니다.
+	- 무인 자율 컨텍스트 제어(`scripts/governance/handoff-store.mjs`, `scripts/post-invocation.mjs`, `scripts/prompt-router.mjs`, `scripts/pre-tool-gate.mjs`): `computeEffectiveContextTokens`(`inputTokens + cacheCreationTokens + cacheReadTokens`) 단일 스냅샷과 세션 초기 기준선 대비 동적 증가량(`dynamicContextTokens`)을 추적해 `/compact` 후 즉시 회복하며, 수동 `latest.json`을 덮어쓰지 않는 무소음 `auto-checkpoint.json` 백그라운드 저장·`PreInvocation` 선제 오프로딩(`proactive_offload`)·스래싱 턴 `PreToolUse` 격리 작업자(`hstack-worker`) 위임 강제까지 사용자 개입 없이 자동 수행합니다.
 
 ## 이중 호스트 지원
 
@@ -270,11 +270,13 @@ $ANTIGRAVITY_APP_DATA_DIR/plugin_data/hstack/config.json
 | `autonomyThresholds.destructiveDeleteLines` | 양의 정수 | `25` | `TIER_1` 민감 파일에서 서킷브레이커를 발동하는 순삭제 줄 수(또는 전체 덮어쓰기 40% 축소) 임계치입니다. |
 | `autonomyThresholds.thrashingVerifyFailures` | 양의 정수 | `4` | 자가치유 자동 핸드오프를 발동하는 턴 내 검증 실패 누적 임계치입니다. |
 | `autonomyThresholds.thrashingSameFileEdits` | 양의 정수 | `5` | 자가치유 자동 핸드오프를 발동하는 동일 파일 반복 수정 횟수 임계치입니다(검증 실패 2회 이상 동반 시). |
-| `autonomyThresholds.thrashingHighTokens` | 양의 정수 | `150000` | 자가치유 자동 핸드오프를 발동하는 `inputTokens` 임계치입니다(연속 검증 실패 2회 이상 동반 시). |
+| `autonomyThresholds.thrashingHighTokens` | 양의 정수 | `150000` | 자가치유 자동 핸드오프를 발동하는 유효 컨텍스트 토큰(`inputTokens + cacheCreationTokens + cacheReadTokens`) 임계치입니다(연속 검증 실패 2회 이상 동반 시). |
 | `riskThresholds.minCodeFiles` | 양의 정수 | `4` | `TIER_1`(`large_file_count`)으로 분류할 최소 변경 코드 파일 수입니다. |
 | `riskThresholds.minChangedLines` | 양의 정수 | `150` | `TIER_1`(`large_diff_lines`)으로 분류할 최소 코드 변경 줄 수(추가+삭제)입니다. |
 | `sensitivePatterns` | `string[]` (최대 50개) | 내장 목록 | 기본 민감 경로 정규식 목록을 대체할 대소문자 무시 정규식 문자열 배열입니다. |
-| `pollutionThresholds.inputTokensWarning` | 정수 | `120000` | `pollutionAlert`를 발동할 입력 토큰 임계치입니다. |
+| `pollutionThresholds.inputTokensWarning` | 정수 | `120000` | 비캐시 입력 토큰(`inputTokens + cacheCreationTokens`, `cacheReadTokens=0`) 기준 `pollutionAlert` 임계치입니다. |
+| `pollutionThresholds.dynamicTokensWarning` | 정수 | `80000` | 세션 초기 기준선(`baselineContextTokens`) 대비 동적 증가량(`dynamicContextTokens`) 기준 `pollutionAlert`·선제 오프로딩 임계치입니다. |
+| `pollutionThresholds.hardContextTokensWarning` | 정수 | `200000` | 전체 유효 컨텍스트 토큰(`effectiveContextTokens`) 절대 상한 임계치입니다. |
 | `pollutionThresholds.failedExecutionsInTurn` | 정수 | `4` | `pollutionAlert`를 발동할 턴 내 실패 실행 횟수 임계치입니다. |
 | `pollutionThresholds.repeatedFileEditChurn` | 정수 | `5` | `pollutionAlert`를 발동할 단일 파일 반복 수정 횟수 임계치입니다. |
 

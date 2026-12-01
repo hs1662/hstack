@@ -14,6 +14,7 @@ import {
   CROSS_AUDIT_COMMANDS,
   CROSS_AUDIT_KEY,
   EXEC_TOOL_NAMES,
+  FORCED_WORKER_DELEGATION_DENY_REASON,
   HAM_TOOL_NAME,
   HANDOFF_TOOL_NAME,
   MCP_VERIFICATION_TOOL_NAMES,
@@ -34,6 +35,7 @@ import {
   extractToolPaths,
   leavesDetachedShellWork,
   normalizeWorkspacePath,
+  readGitLedger,
   readSessionRole,
   readTurnLedger,
   resolveGitRootFast,
@@ -42,7 +44,9 @@ import {
   claimAutonomyTurnFlag,
   hasAutonomyTurnFlag,
   isStrictlyReadOnlyShell,
+  readSessionState,
   resolveEffectiveConversationKey,
+  saveAutoCheckpoint,
 } from "./governance/handoff-store.mjs";
 import { recordShellTreeBefore, recordShellTreeSkip, recordShellTreeWrite, shellCallLeavesRootAlone } from "./governance/shell-tree.mjs";
 import { appendRun, latestPlan, readPlan } from "./ham/runs.mjs";
@@ -381,6 +385,59 @@ function handleWriteToolCircuitBreaker(toolCall, { cwd, transcriptPath, conversa
 
   const effectiveCid = resolveEffectiveConversationKey(conversationId, cwd);
   const turnKey = `${effectiveCid}:${turnStartStepIndex}`;
+
+  // When realtime thrashing already fired in this turn and no worker has been dispatched yet,
+  // enforce autonomous delegation to hstack-worker on non-exempt code edits (once per turn to avoid deadlock).
+  if (
+    !ledger?.turnWorkerDispatched &&
+    !ledger?.turnWorkerCompleted &&
+    !readPlan(dataDir, effectiveCid, turnStartStepIndex) &&
+    hasAutonomyTurnFlag({ conversationId: effectiveCid, flagName: "autoHandoffTurns", turnKey, dataDir })
+  ) {
+    const candidateOps = normalizeWriteOperations(toolCall.name, toolCall.args, cwd, gitRoot);
+    const hasNonExemptWrite = candidateOps.some((op) => op.targetPath && !isExemptDocOrAssetPath(op.targetPath));
+    if (hasNonExemptWrite) {
+      const claimedEnforce = claimAutonomyTurnFlag({
+        conversationId: effectiveCid,
+        flagName: "forcedWorkerDelegationTurns",
+        turnKey,
+        dataDir,
+      });
+      if (claimedEnforce === true) {
+        if (cwd) {
+          try {
+            saveAutoCheckpoint({
+              ledger,
+              gitLedger: readGitLedger(cwd),
+              cwd,
+              conversationId,
+              sessionState: conversationId ? readSessionState(conversationId, dataDir) : null,
+              dataDir,
+            });
+          } catch {
+          }
+        }
+        if (options?.skipAuditLog !== true) {
+          appendAuditRecord(
+            {
+              ts: new Date().toISOString(),
+              event: "autonomy_event",
+              eventType: "autonomy_event",
+              kind: "forced_worker_delegation",
+              conversationId: effectiveCid,
+              turnStartStepIndex,
+              toolName: toolCall.name,
+            },
+            dataDir,
+          );
+        }
+        return {
+          decision: "deny",
+          reason: FORCED_WORKER_DELEGATION_DENY_REASON,
+        };
+      }
+    }
+  }
 
   const baseThresholds = resolveAutonomyThresholds(dataDir, governanceConfig);
   const existingContentsByPath =

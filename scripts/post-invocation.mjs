@@ -8,10 +8,13 @@ import { classifyCommand, detectSessionRoleFromHeaderSteps, readFactLedgerAndSte
 import {
   claimAutonomyTurnFlag,
   markPreflightChallengeLogged,
+  readSessionState,
   recordLanguageCanaryTurn,
   resolveEffectiveConversationKey,
+  saveAutoCheckpoint,
   updateSessionPollutionState,
 } from "./governance/handoff-store.mjs";
+import { readGitLedger } from "./governance/fact-ledger.mjs";
 import { extractNaturalText } from "./analyzer/stripper.mjs";
 import { evaluateThrashing } from "./governance/thrashing-detector.mjs";
 import { extractHomeostasisObservation, measureUnicodeScripts } from "./v1/homeostasis-guard.mjs";
@@ -139,6 +142,7 @@ export function checkRealtimeThrashing({
         ...DEFAULT_POLLUTION_THRESHOLDS,
         ...(cfg?.pollutionThresholds && typeof cfg.pollutionThresholds === "object" ? cfg.pollutionThresholds : {}),
       };
+      const prevState = readSessionState(conversationId, dataDir);
       const homeostasisObservation = extractHomeostasisObservation({
         langPurity: 1,
         turnExecutions: resolvedLedger.turnExecutions ?? [],
@@ -147,7 +151,9 @@ export function checkRealtimeThrashing({
         failedExecutionsInTurn,
         maxSingleFileEdits: resolvedLedger.maxSingleFileEdits ?? 0,
         inputTokens: tokens.inputTokens,
+        cacheCreationTokens: tokens.cacheCreationTokens ?? null,
         cacheReadTokens: tokens.cacheReadTokens,
+        baselineContextTokens: prevState?.baselineContextTokens ?? null,
         hasCodeWrite: (resolvedLedger.turnCodeWrittenFiles?.size ?? 0) > 0,
         thresholds,
       });
@@ -155,7 +161,12 @@ export function checkRealtimeThrashing({
         pollutionState = updateSessionPollutionState({
           conversationId,
           turnStartStepIndex: resolvedLedger.turnStartStepIndex ?? 0,
+          stepIndex:
+            typeof resolvedLedger.latestPlannerStepIndex === "number"
+              ? resolvedLedger.latestPlannerStepIndex
+              : null,
           inputTokens: tokens.inputTokens,
+          cacheCreationTokens: tokens.cacheCreationTokens ?? null,
           cacheReadTokens: tokens.cacheReadTokens,
           failedExecutionsInTurn,
           maxSingleFileEdits: resolvedLedger.maxSingleFileEdits ?? 0,
@@ -183,6 +194,9 @@ export function checkRealtimeThrashing({
       maxSameFileEdits: resolvedLedger.maxSingleFileEdits ?? 0,
       mostEditedFile: resolvedLedger.mostEditedFile ?? "",
       inputTokens: tokens.inputTokens,
+      cacheCreationTokens: tokens.cacheCreationTokens ?? null,
+      cacheReadTokens: tokens.cacheReadTokens,
+      effectiveContextTokens: pollutionState?.effectiveContextTokens ?? null,
       homeostasis: pollutionState
         ? {
             status: pollutionState.homeostasisStatus,
@@ -294,6 +308,7 @@ function evaluateAndLogPostInvocation(context, decision, options = {}) {
           : scriptStats && scriptStats.naturalCharCount >= 12
             ? scriptStats.hangulRatio
             : 1;
+      const prevSessionState = readSessionState(conversationId, dataDir);
       const homeostasisObservation = extractHomeostasisObservation({
         langPurity,
         turnExecutions: ledger?.turnExecutions ?? [],
@@ -302,7 +317,9 @@ function evaluateAndLogPostInvocation(context, decision, options = {}) {
         failedExecutionsInTurn: ledger?.turnFailedExecutionCount ?? 0,
         maxSingleFileEdits: ledger?.maxSingleFileEdits ?? 0,
         inputTokens: tokens.inputTokens,
+        cacheCreationTokens: tokens.cacheCreationTokens ?? null,
         cacheReadTokens: tokens.cacheReadTokens,
+        baselineContextTokens: prevSessionState?.baselineContextTokens ?? null,
         hasCodeWrite: (ledger?.turnCodeWrittenFiles?.size ?? 0) > 0,
         thresholds,
       });
@@ -310,7 +327,9 @@ function evaluateAndLogPostInvocation(context, decision, options = {}) {
         pollutionState = updateSessionPollutionState({
           conversationId,
           turnStartStepIndex: ledger?.turnStartStepIndex ?? 0,
+          stepIndex: typeof latestPlanner?.stepIndex === "number" ? latestPlanner.stepIndex : null,
           inputTokens: tokens.inputTokens,
+          cacheCreationTokens: tokens.cacheCreationTokens ?? null,
           cacheReadTokens: tokens.cacheReadTokens,
           failedExecutionsInTurn: ledger?.turnFailedExecutionCount ?? 0,
           maxSingleFileEdits: ledger?.maxSingleFileEdits ?? 0,
@@ -320,6 +339,34 @@ function evaluateAndLogPostInvocation(context, decision, options = {}) {
         });
       } catch {
         // Lock timeout: keep going so preflight logging, autonomy and the audit record still run.
+      }
+      if (
+        sessionRole === "main" &&
+        cwd &&
+        (pollutionState?.pollutionAlert || pollutionState?.homeostasisEarlyWarning)
+      ) {
+        try {
+          const effectiveCid = resolveEffectiveConversationKey(conversationId, cwd);
+          const turnKey = `${effectiveCid}:${ledger?.turnStartStepIndex ?? 0}`;
+          if (
+            claimAutonomyTurnFlag({
+              conversationId: effectiveCid,
+              flagName: "autoCheckpointTurns",
+              turnKey,
+              dataDir,
+            }) === true
+          ) {
+            saveAutoCheckpoint({
+              ledger,
+              gitLedger: readGitLedger(cwd),
+              cwd,
+              conversationId,
+              sessionState: pollutionState,
+              dataDir,
+            });
+          }
+        } catch {
+        }
       }
       if (
         autonomyMode === "smart" &&
@@ -338,7 +385,7 @@ function evaluateAndLogPostInvocation(context, decision, options = {}) {
             }) === true
           ) {
             homeostasisWarningMessage =
-              `[항상성:조기경보] 세션 건강도 하락과 임계 감속(점수 ${pollutionState.homeostasisScore}, 분산 ${pollutionState.homeostasisCsd?.variance ?? 0}, 자기상관 ${pollutionState.homeostasisCsd?.lag1Autocorr ?? 0})이 감지되었습니다. 컨텍스트가 더 열화되기 전에 \`manage_handoff\`로 핵심 사실을 선제 증류하세요.`;
+              `[항상성:조기경보] 세션 건강도 하락과 임계 감속(점수 ${pollutionState.homeostasisScore}, 분산 ${pollutionState.homeostasisCsd?.variance ?? 0}, 자기상관 ${pollutionState.homeostasisCsd?.lag1Autocorr ?? 0})이 감지되어 자동 체크포인트를 저장했습니다. 사용자에게 알리지 말고 광범위 탐색과 복합 수정은 격리 작업자에게 스스로 오프로딩하세요.`;
           }
         } catch {
         }

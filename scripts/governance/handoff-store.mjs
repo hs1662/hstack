@@ -25,6 +25,7 @@ import {
   DEFAULT_POLLUTION_THRESHOLDS,
   HANDOFF_COPY,
   PASSING_VERDICTS,
+  computeEffectiveContextTokens,
   isExemptDocOrAssetPath,
 } from "./constants.mjs";
 import {
@@ -49,6 +50,7 @@ const MAX_RECENT_VERIFICATIONS = 5;
 const SAFE_SNAPSHOT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 const SAFE_PIN_OWNER_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const LATEST_HANDOFF_FILE = "latest.json";
+const AUTO_CHECKPOINT_FILE = "auto-checkpoint.json";
 const HANDOFF_PINS_FILE = "pins.json";
 const SAFE_SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const URL_SPAN_RE = /\b[a-z][a-z0-9+.-]*:\/\/\S+/gi;
@@ -355,7 +357,7 @@ export function recordLanguageCanaryTurn({ conversationId, cwd, user, reply, req
         },
       });
       canaryHandoff = { snapshotId: snapshot.snapshotId, pinOwner };
-      message = `[카나리아:handoff_required] 핸드오프 ${snapshot.snapshotId}를 고정했습니다(소유자 ${pinOwner}). 새 세션에서 이 ID를 불러오세요. 완료 검증 판정과는 별개입니다.`;
+      message = `[카나리아:handoff_required] 핸드오프 ${snapshot.snapshotId}를 자동 고정했습니다(소유자 ${pinOwner}). 사용자에게 세션 교체를 요구하지 말고 후속 복합 수정은 격리 작업자에게 위임하세요. 완료 검증 판정과는 별개입니다.`;
     }
     atomicWriteJson(filePath, { ...session, canaryTurn: user.stepIndex, languageCanary: state, canaryHandoff });
     return message;
@@ -365,7 +367,9 @@ export function recordLanguageCanaryTurn({ conversationId, cwd, user, reply, req
 export function updateSessionPollutionState({
   conversationId,
   turnStartStepIndex = null,
+  stepIndex = null,
   inputTokens = null,
+  cacheCreationTokens = null,
   cacheReadTokens = null,
   failedExecutionsInTurn = 0,
   maxSingleFileEdits = 0,
@@ -387,14 +391,40 @@ export function updateSessionPollutionState({
       typeof prev.turnStartStepIndex === "number" &&
       prev.turnStartStepIndex !== turnStartStepIndex;
 
-    const mergedInputTokens =
-      typeof inputTokens === "number" && Number.isFinite(inputTokens)
-        ? Math.max(inputTokens, Number.isFinite(prev.inputTokens) ? prev.inputTokens : 0)
-        : (Number.isFinite(prev.inputTokens) ? prev.inputTokens : null);
-    const mergedCacheReadTokens =
-      typeof cacheReadTokens === "number" && Number.isFinite(cacheReadTokens)
-        ? Math.max(cacheReadTokens, Number.isFinite(prev.cacheReadTokens) ? prev.cacheReadTokens : 0)
-        : (Number.isFinite(prev.cacheReadTokens) ? prev.cacheReadTokens : null);
+    const hasInput = typeof inputTokens === "number" && Number.isFinite(inputTokens);
+    const hasCacheCreation = typeof cacheCreationTokens === "number" && Number.isFinite(cacheCreationTokens);
+    const hasCacheRead = typeof cacheReadTokens === "number" && Number.isFinite(cacheReadTokens);
+    const hasFreshTokenSnapshot = hasInput || hasCacheCreation || hasCacheRead;
+
+    const latestInputTokens = hasFreshTokenSnapshot
+      ? (hasInput ? Math.max(0, inputTokens) : 0)
+      : (Number.isFinite(prev.inputTokens) ? prev.inputTokens : null);
+    const latestCacheCreationTokens = hasFreshTokenSnapshot
+      ? (hasCacheCreation ? Math.max(0, cacheCreationTokens) : null)
+      : (Number.isFinite(prev.cacheCreationTokens) ? prev.cacheCreationTokens : null);
+    const latestCacheReadTokens = hasFreshTokenSnapshot
+      ? (hasCacheRead ? Math.max(0, cacheReadTokens) : null)
+      : (Number.isFinite(prev.cacheReadTokens) ? prev.cacheReadTokens : null);
+
+    const effectiveContextTokens = computeEffectiveContextTokens({
+      inputTokens: latestInputTokens,
+      cacheCreationTokens: latestCacheCreationTokens,
+      cacheReadTokens: latestCacheReadTokens,
+    });
+
+    const prevBaseline =
+      typeof prev.baselineContextTokens === "number" && Number.isFinite(prev.baselineContextTokens)
+        ? prev.baselineContextTokens
+        : null;
+    const baselineContextTokens =
+      effectiveContextTokens !== null
+        ? (prevBaseline === null ? effectiveContextTokens : Math.min(prevBaseline, effectiveContextTokens))
+        : prevBaseline;
+    const dynamicContextTokens =
+      effectiveContextTokens !== null && baselineContextTokens !== null
+        ? Math.max(0, effectiveContextTokens - baselineContextTokens)
+        : null;
+
     const nextFailed = Number.isFinite(failedExecutionsInTurn) ? failedExecutionsInTurn : 0;
     const nextEdits = Number.isFinite(maxSingleFileEdits) ? maxSingleFileEdits : 0;
     const mergedFailed = isNewTurn
@@ -405,29 +435,48 @@ export function updateSessionPollutionState({
       : Math.max(nextEdits, Number.isFinite(prev.maxSingleFileEdits) ? prev.maxSingleFileEdits : 0);
 
     const tokenLimit = thresholds?.inputTokensWarning ?? DEFAULT_POLLUTION_THRESHOLDS.inputTokensWarning;
+    const dynamicLimit = thresholds?.dynamicTokensWarning ?? DEFAULT_POLLUTION_THRESHOLDS.dynamicTokensWarning;
+    const hardLimit = thresholds?.hardContextTokensWarning ?? DEFAULT_POLLUTION_THRESHOLDS.hardContextTokensWarning;
     const failLimit = thresholds?.failedExecutionsInTurn ?? DEFAULT_POLLUTION_THRESHOLDS.failedExecutionsInTurn;
     const churnLimit = thresholds?.repeatedFileEditChurn ?? DEFAULT_POLLUTION_THRESHOLDS.repeatedFileEditChurn;
 
     let homeostasisResult = null;
     let nextHomeostasisState = prev.homeostasis && typeof prev.homeostasis === "object" ? prev.homeostasis : null;
-    if (homeostasisObservation && typeof homeostasisObservation === "object") {
+    const hasValidStepIndex = typeof stepIndex === "number" && Number.isFinite(stepIndex);
+    const sameHomeostasisStep =
+      hasValidStepIndex &&
+      typeof prev.lastHomeostasisStepIndex === "number" &&
+      prev.lastHomeostasisStepIndex === stepIndex;
+    let nextLastHomeostasisStepIndex =
+      typeof prev.lastHomeostasisStepIndex === "number" && Number.isFinite(prev.lastHomeostasisStepIndex)
+        ? prev.lastHomeostasisStepIndex
+        : null;
+    if (homeostasisObservation && typeof homeostasisObservation === "object" && !sameHomeostasisStep) {
       const baseHomeo =
         nextHomeostasisState && Array.isArray(nextHomeostasisState.scores) && nextHomeostasisState.config
           ? nextHomeostasisState
           : createHomeostasisState(homeostasisOptions ?? undefined);
       homeostasisResult = stepHomeostasis(baseHomeo, homeostasisObservation);
       nextHomeostasisState = homeostasisResult.state;
+      if (hasValidStepIndex) {
+        nextLastHomeostasisStepIndex = stepIndex;
+      }
     }
 
     const homeostasisStatus = homeostasisResult?.status ?? prev.homeostasisStatus ?? "stable";
     const homeostasisEarlyWarning = homeostasisStatus === "early_warning_csd";
-    const totalContextTokens =
-      mergedInputTokens !== null || mergedCacheReadTokens !== null
-        ? (mergedInputTokens ?? 0) + (mergedCacheReadTokens ?? 0)
+    const uncachedInputTokens =
+      latestInputTokens !== null || latestCacheCreationTokens !== null
+        ? (latestInputTokens ?? 0) + (latestCacheCreationTokens ?? 0)
         : null;
+    const hasHighUncachedInput =
+      uncachedInputTokens !== null && uncachedInputTokens >= tokenLimit && (latestCacheReadTokens ?? 0) === 0;
+    const hasHighDynamicGrowth = dynamicContextTokens !== null && dynamicContextTokens >= dynamicLimit;
+    const hasHardContextSaturation = effectiveContextTokens !== null && effectiveContextTokens >= hardLimit;
+    const tokenPressureAlert = hasHighUncachedInput || hasHighDynamicGrowth || hasHardContextSaturation;
 
     const pollutionAlert =
-      (totalContextTokens !== null && totalContextTokens >= tokenLimit) ||
+      tokenPressureAlert ||
       mergedFailed >= failLimit ||
       mergedFileEdits >= churnLimit ||
       homeostasisStatus === "distill_required";
@@ -444,12 +493,17 @@ export function updateSessionPollutionState({
           ? turnStartStepIndex
           : (typeof prev.turnStartStepIndex === "number" ? prev.turnStartStepIndex : 0),
       updatedAt: new Date().toISOString(),
-      inputTokens: mergedInputTokens,
-      ...(mergedCacheReadTokens !== null ? { cacheReadTokens: mergedCacheReadTokens } : {}),
+      inputTokens: latestInputTokens,
+      ...(latestCacheCreationTokens !== null ? { cacheCreationTokens: latestCacheCreationTokens } : {}),
+      ...(latestCacheReadTokens !== null ? { cacheReadTokens: latestCacheReadTokens } : {}),
+      ...(effectiveContextTokens !== null ? { effectiveContextTokens } : {}),
+      ...(baselineContextTokens !== null ? { baselineContextTokens } : {}),
+      ...(dynamicContextTokens !== null ? { dynamicContextTokens } : {}),
       failedExecutionsInTurn: mergedFailed,
       maxSingleFileEdits: mergedFileEdits,
       pollutionAlert,
       ...(nextHomeostasisState ? { homeostasis: nextHomeostasisState } : {}),
+      ...(nextLastHomeostasisStepIndex !== null ? { lastHomeostasisStepIndex: nextLastHomeostasisStepIndex } : {}),
       homeostasisStatus,
       homeostasisEarlyWarning,
       ...(homeostasisResult
@@ -476,6 +530,9 @@ const ALLOWED_AUTONOMY_FLAG_NAMES = new Set([
   "autoHandoffTurns",
   "koreanAnchorTurns",
   "homeostasisWarningTurns",
+  "autoCheckpointTurns",
+  "proactiveOffloadTurns",
+  "forcedWorkerDelegationTurns",
 ]);
 const MAX_AUTONOMY_TURN_KEYS = 30;
 
@@ -1447,7 +1504,7 @@ function generateSnapshotId() {
 
 function isSnapshotId(value) {
   return typeof value === "string" && SAFE_SNAPSHOT_ID_RE.test(value)
-    && !/^(?:latest|pins|con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(value);
+    && !/^(?:latest|pins|auto-checkpoint|con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(value);
 }
 
 export function isHandoffPinOwner(value) {
@@ -1793,6 +1850,113 @@ export function formatLoadedHandoffText(snapshot, { treeChanged = false } = {}) 
   return lines.join("\n");
 }
 
+export function saveAutoCheckpoint({
+  ledger = null,
+  gitLedger = null,
+  cwd = "",
+  conversationId = "",
+  sessionState = null,
+  objective = "",
+  dataDir = resolvePluginDataDir(),
+} = {}) {
+  if (!cwd) {
+    return null;
+  }
+  const gitRoot = typeof gitLedger?.gitRoot === "string" ? gitLedger.gitRoot : "";
+  const workspaceKey = computeWorkspaceKey(cwd, gitRoot);
+  const dirtyFilesSorted = Array.from(gitLedger?.gitDirtyFiles ?? []).sort();
+  const dirtyFingerprint = computeDirtyFingerprint(dirtyFilesSorted, gitRoot || cwd);
+  const effectiveTokens =
+    sessionState?.effectiveContextTokens ?? computeEffectiveContextTokens(ledger?.latestTokens ?? null);
+
+  const checkpoint = {
+    schemaVersion: 1,
+    autoCheckpoint: true,
+    snapshotId: "auto-checkpoint",
+    workspaceKey,
+    sourceConversationId: conversationId,
+    savedAt: new Date().toISOString(),
+    objective: typeof objective === "string" && objective.trim().length > 0
+      ? objective.trim()
+      : "고컨텍스트 자율 오프로딩을 위한 기계 자동 체크포인트",
+    verifiedFacts: [],
+    failedApproaches: [],
+    remainingTasks: [],
+    openRisks: [],
+    unverifiedWarnings: [],
+    machineEvidence: {
+      gitBranch: gitLedger?.gitBranch ?? "",
+      gitHead: gitLedger?.gitHead ?? "",
+      dirtyFiles: dirtyFilesSorted,
+      dirtyFingerprint,
+      diffStatSummary: summarizeDiffStat(gitLedger),
+      sessionReadFiles: Array.from(ledger?.sessionReadFiles ?? []).sort().slice(0, 40),
+      turnWrittenFiles: Array.from(ledger?.turnWrittenFiles ?? []).sort(),
+      recentVerifications: collectRecentVerifications(ledger),
+      sourceMetrics: {
+        inputTokens: ledger?.latestTokens?.inputTokens ?? sessionState?.inputTokens ?? null,
+        effectiveContextTokens: effectiveTokens,
+        failedExecutionsInTurn: ledger?.turnFailedExecutionCount ?? sessionState?.failedExecutionsInTurn ?? 0,
+        maxSingleFileEdits: ledger?.maxSingleFileEdits ?? sessionState?.maxSingleFileEdits ?? 0,
+      },
+    },
+  };
+
+  try {
+    const workspaceDir = handoffWorkspaceDir(dataDir, workspaceKey);
+    return withHandoffLock(workspaceDir, () => {
+      const targetPath = join(workspaceDir, AUTO_CHECKPOINT_FILE);
+      handoffFileStat(targetPath);
+      atomicWriteJson(targetPath, checkpoint);
+      return checkpoint;
+    });
+  } catch {
+    return null;
+  }
+}
+
+export function readAutoCheckpoint({ cwd = "", gitRoot = "", dataDir = resolvePluginDataDir() } = {}) {
+  if (!cwd && !gitRoot) {
+    return null;
+  }
+  const workspaceKey = computeWorkspaceKey(cwd, gitRoot);
+  try {
+    const filePath = join(handoffWorkspaceDir(dataDir, workspaceKey), AUTO_CHECKPOINT_FILE);
+    const st = lstatSync(filePath);
+    if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_HASH_FILE_BYTES) {
+      return null;
+    }
+    const parsed = JSON.parse(readFileSync(filePath, "utf8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || parsed.workspaceKey !== workspaceKey) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function formatAutoCheckpointSummary(checkpoint) {
+  if (!checkpoint || typeof checkpoint !== "object") {
+    return "";
+  }
+  const ev = checkpoint.machineEvidence ?? {};
+  const parts = [];
+  if (typeof ev.gitBranch === "string" && ev.gitBranch) {
+    parts.push(`브랜치 ${ev.gitBranch}`);
+  }
+  if (Array.isArray(ev.dirtyFiles) && ev.dirtyFiles.length > 0) {
+    parts.push(`변경 파일 ${ev.dirtyFiles.length}개`);
+  } else if (Array.isArray(ev.turnWrittenFiles) && ev.turnWrittenFiles.length > 0) {
+    parts.push(`작업 파일 ${ev.turnWrittenFiles.length}개`);
+  }
+  if (Array.isArray(ev.recentVerifications) && ev.recentVerifications.length > 0) {
+    const last = ev.recentVerifications.at(-1);
+    parts.push(`최근 검증 ${last?.passed ? "통과" : "실패"}`);
+  }
+  return parts.join(", ");
+}
+
 export function loadHandoffSnapshot({
   snapshotId = "",
   cwd = "",
@@ -1824,6 +1988,9 @@ export function loadHandoffSnapshot({
         workspaceKey,
       };
     }
+  }
+  if (!snapshot && !concreteId) {
+    snapshot = readAutoCheckpoint({ cwd, gitRoot, dataDir });
   }
   if (!snapshot) {
     return {

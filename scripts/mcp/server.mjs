@@ -3,7 +3,13 @@
 import { performance } from "node:perf_hooks";
 import { createInterface } from "node:readline";
 import { appendAuditRecord, readGovernanceConfig, resolveSchemaRegister } from "../governance/audit-log.mjs";
-import { HANDOFF_COPY, PASSING_VERDICTS, REGISTER_COPY } from "../governance/constants.mjs";
+import {
+  DEFAULT_POLLUTION_THRESHOLDS,
+  HANDOFF_COPY,
+  PASSING_VERDICTS,
+  REGISTER_COPY,
+  computeEffectiveContextTokens,
+} from "../governance/constants.mjs";
 import { decideGate } from "../governance/decide-gate.mjs";
 import { detectTestInfrastructure, readFactLedger, readGitLedger, snapshotWorkingTree } from "../governance/fact-ledger.mjs";
 import {
@@ -17,6 +23,7 @@ import {
   pinSnapshot,
   readSessionState,
   resolveEffectiveConversationKey,
+  saveAutoCheckpoint,
   saveGateSnapshot,
   saveHandoffSnapshot,
   unpinSnapshot,
@@ -516,6 +523,23 @@ export function createMcpServerHandler(options = {}) {
     if (cwd && PASSING_VERDICTS.has(decision.verdict)) {
       const priorPassCount = ledger.turnGateAttempts.filter((attempt) => PASSING_VERDICTS.has(attempt.verdict)).length;
       saveGateSnapshot({ conversationId: conversationKey, snapshot: snapshotWorkingTree(cwd), dataDir, gatePassCount: priorPassCount + 1 });
+      const effectiveCtxTokens = computeEffectiveContextTokens(ledger.latestTokens) ?? 0;
+      const hardThreshold =
+        governanceConfig?.pollutionThresholds?.hardContextTokensWarning ??
+        DEFAULT_POLLUTION_THRESHOLDS.hardContextTokensWarning;
+      if (pollutionAlert || effectiveCtxTokens >= Math.min(150_000, hardThreshold)) {
+        try {
+          saveAutoCheckpoint({
+            ledger,
+            gitLedger,
+            cwd,
+            conversationId,
+            objective: typeof publicArgs.self_assessment === "string" ? publicArgs.self_assessment : "",
+            dataDir: effectiveDataDir,
+          });
+        } catch {
+        }
+      }
     }
 
     const completedPriorAttempts = ledger.turnGateAttempts.filter((attempt) => attempt.verdict !== "UNKNOWN").length;
@@ -560,9 +584,7 @@ export function createMcpServerHandler(options = {}) {
       if (turnPlan) {
         const startedMs = turnPlan.plannedAt ? Date.parse(turnPlan.plannedAt) : NaN;
         const durationMs = Number.isFinite(startedMs) ? Math.max(0, Date.now() - startedMs) : 0;
-        const totalTokens =
-          (Number.isFinite(ledger.latestTokens.inputTokens) ? ledger.latestTokens.inputTokens : 0) +
-          (Number.isFinite(ledger.latestTokens.cacheReadTokens) ? ledger.latestTokens.cacheReadTokens : 0);
+        const totalTokens = computeEffectiveContextTokens(ledger.latestTokens) ?? 0;
         const passed = PASSING_VERDICTS.has(decision.verdict);
         const rejectCount = ledger.turnGateAttempts.filter((a) => a.verdict === "REJECT").length + (passed ? 0 : 1);
         const reward = computeOutcomeReward({
