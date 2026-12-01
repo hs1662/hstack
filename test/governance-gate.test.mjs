@@ -42,6 +42,15 @@ test("P1-1: 단일 정본 원장이 턴 리셋 시 latestPlannerStepIndex를 nul
     writeFileSync(tp, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
     const l2 = readTurnLedger(tp, repo);
     assert.equal(l2.latestPlannerStepIndex, 24);
+    // 실제 Antigravity 런타임 형식: tool_call_id 없는 GENERIC 행이 직전 PLANNER_RESPONSE의 tool_calls 순서로 매칭됨
+    rows.push(
+      { step_index: 25, type: "PLANNER_RESPONSE", content: "검증", tool_calls: [{ name: "mcp_hstack_gate_verify_completion", args: {} }] },
+      { step_index: 26, type: "GENERIC", status: "DONE", content: "[완료 검증 통과]\n보고한 파일 목록과 검증 기록이 일치합니다." },
+    );
+    writeFileSync(tp, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+    const l3 = readTurnLedger(tp, repo);
+    assert.equal(l3.lastGatePassed, true);
+    assert.equal(l3.lastGateStepIndex, 26);
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });
 

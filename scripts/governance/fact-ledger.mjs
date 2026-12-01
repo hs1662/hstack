@@ -196,6 +196,7 @@ export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
   base.totalEvents = loaded.events.length;
   const gitRoot = resolveGitRootFast(cwd) || resolve(cwd);
   const callById = new Map();
+  let pendingCalls = [];
   let modified = new Set(), inspected = new Set();
   const resetTurn = (stepIndex, prompt) => {
     base.turnIndex++;
@@ -206,6 +207,7 @@ export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
     base.lastPlannerThinking = "";
     modified = new Set();
     inspected = new Set();
+    pendingCalls = [];
     base.verificationCommands = [];
     base.failedCommands = [];
     base.lastWriteStepIndex = -1;
@@ -234,7 +236,9 @@ export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
   const recordToolCall = (tc, stepIndex) => {
     const name = normalizeToolName(tc.name);
     const args = tc.args ?? {};
-    if (tc.id) { callById.set(tc.id, { name, args, stepIndex }); base.seenToolUseIds.add(tc.id); }
+    const rec = { id: tc.id || "", name, args, stepIndex };
+    if (tc.id) { callById.set(tc.id, rec); base.seenToolUseIds.add(tc.id); }
+    pendingCalls.push(rec);
     if (WRITE_TOOL_NAMES.has(name)) {
       for (const p of extractFilePathsFromToolArgs(name, args)) {
         const rel = normalizeRelPath(p, gitRoot);
@@ -293,7 +297,13 @@ export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
       continue;
     }
     if (ev.type === "TOOL_RESULT") {
-      const meta = ev.toolUseId ? callById.get(ev.toolUseId) : null;
+      let meta = ev.toolUseId ? callById.get(ev.toolUseId) : null;
+      if (meta) {
+        const idx = pendingCalls.indexOf(meta);
+        if (idx >= 0) pendingCalls.splice(idx, 1);
+      } else if (!ev.toolUseId && pendingCalls.length > 0) {
+        meta = pendingCalls.shift();
+      }
       const toolName = normalizeToolName(ev.toolName || meta?.name || "");
       const failed = ev.status === "ERROR" || Boolean(ev.error);
       const out = String(ev.content ?? "");
