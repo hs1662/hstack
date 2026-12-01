@@ -21,7 +21,12 @@ const SHELL_CHAIN_RE = /&&|\|\||;|\|/;
 export function classifyCommand(cmd) {
   if (typeof cmd !== "string" || !cmd.trim()) return "other";
   const s = cmd.trim();
-  if (VERIFY_CMD_RE.test(s) && !/\b(?:rm\s+-rf|sed\s+-i)\b/.test(s)) return "verification";
+  const parts = s.split(SHELL_CHAIN_RE).map((p) => p.trim()).filter(Boolean);
+  if (!parts.length) return "other";
+  if (parts.some((p) => SHELL_WRITE_HAZARD_RE.test(p))) return "mutation";
+  if (parts.some((p) => VERIFY_CMD_RE.test(p)) && parts.every((p) => VERIFY_CMD_RE.test(p) || STRICT_READONLY_SHELL_RE.test(p))) {
+    return "verification";
+  }
   if (isStrictlyReadOnlyShell(s)) return "readonly";
   return "mutation";
 }

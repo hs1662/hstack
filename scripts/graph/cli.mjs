@@ -7,7 +7,7 @@ import {
   assertLocalFs, ensureDir, readJsonSafe, runGit, safeParseJson,
   sha256, withFileLock, writeJsonAtomic,
 } from "../core/io.mjs";
-import { isReservedName } from "../governance/constants.mjs";
+import { isReservedName, sanitizePlainObject } from "../governance/constants.mjs";
 import { factDigest, reduceFacts } from "./reducer.mjs";
 export const EXIT = Object.freeze({
   OK: 0, ERR: 1, CONFLICT: 49, USAGE: 64, DATA: 65, UNAVAIL: 69, INTERNAL: 70,
@@ -145,7 +145,7 @@ export function executeGraphCommand(argv = [], opts = {}) {
         const taskId = String(flags.task || pos[1] || "");
         const t = run.tasks[taskId];
         if (!t || t.status !== "running") return fail(EXIT.CONFLICT, "ERR_NOT_RUNNING", `실행 중인 작업이 아닙니다: ${taskId}`);
-        if (flags.token && t.lease?.token !== flags.token) return fail(EXIT.CONFLICT, "ERR_LEASE_MISMATCH", "리스 토큰이 일치하지 않습니다.");
+        if (!t.lease?.token || !flags.token || t.lease.token !== flags.token) return fail(EXIT.CONFLICT, "ERR_LEASE_MISMATCH", "리스 토큰이 일치하지 않습니다.");
         t.lease.expiresAt = Date.now() + Number(flags.ttl ?? 60_000);
         saveRun(dir, run, { event: "heartbeat", taskId });
         return { ok: true, exitCode: EXIT.OK, runId, taskId, expiresAt: t.lease.expiresAt };
@@ -154,7 +154,7 @@ export function executeGraphCommand(argv = [], opts = {}) {
         const taskId = String(flags.task || pos[1] || "");
         const t = run.tasks[taskId];
         if (!t) return fail(EXIT.DATA, "ERR_TASK_NOT_FOUND", `작업을 찾을 수 없습니다: ${taskId}`);
-        if (flags.token && t.lease?.token && t.lease.token !== flags.token) return fail(EXIT.CONFLICT, "ERR_LEASE_MISMATCH", "리스 토큰 불일치");
+        if (t.lease?.token && (!flags.token || t.lease.token !== flags.token)) return fail(EXIT.CONFLICT, "ERR_LEASE_MISMATCH", "리스 토큰 불일치");
         const payload = readPayload(flags) ?? {};
         const facts = Array.isArray(payload.facts) ? payload.facts.map((f) => ({ ...f, taskId, digest: factDigest({ ...f, taskId }) })) : [];
         t.status = "done"; t.lease = null; t.facts = facts; t.result = payload.result ?? { ok: true };
@@ -193,19 +193,24 @@ export function executeGraphCommand(argv = [], opts = {}) {
         return { ok: true, exitCode: EXIT.OK, runId, ...reduced };
       }
       if (cmd === "inject-repair" || cmd === "expand" || cmd === "amend") {
-        const payload = readPayload(flags) ?? {};
+        const payload = sanitizePlainObject(readPayload(flags) ?? {});
         const newTasks = Array.isArray(payload.tasks) ? payload.tasks : (payload.task ? [payload.task] : []);
         const added = [];
         for (const raw of newTasks) {
-          const id = String(raw.id || `repair-${randomUUID().slice(0, 6)}`);
+          const id = String(raw?.id || `repair-${randomUUID().slice(0, 6)}`);
+          if (isReservedName(id)) return fail(EXIT.DATA, "ERR_TASK_ID", `잘못된 task id: ${id}`);
           run.tasks[id] = {
-            id, status: "pending", dependsOn: raw.dependsOn ?? [], writeScope: raw.writeScope ?? [],
-            prompt: String(raw.prompt ?? ""), lease: null, facts: [], result: null, attempts: 0, kind: cmd,
+            id, status: "pending", dependsOn: Array.isArray(raw?.dependsOn) ? raw.dependsOn.map(String) : [],
+            writeScope: Array.isArray(raw?.writeScope) ? raw.writeScope.map(String) : [],
+            prompt: String(raw?.prompt ?? ""), lease: null, facts: [], result: null, attempts: 0, kind: cmd,
           };
           added.push(id);
         }
-        if (cmd === "amend" && flags.task && run.tasks[flags.task]) {
-          Object.assign(run.tasks[flags.task], payload.patch ?? {});
+        if (cmd === "amend" && flags.task && !isReservedName(String(flags.task)) && run.tasks[flags.task] && payload.patch) {
+          const safePatch = sanitizePlainObject(payload.patch);
+          for (const k of ["prompt", "writeScope", "dependsOn", "status"]) {
+            if (safePatch[k] !== undefined) run.tasks[flags.task][k] = safePatch[k];
+          }
         }
         run.status = "active";
         saveRun(dir, run, { event: cmd, added });

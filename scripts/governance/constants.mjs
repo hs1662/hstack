@@ -71,11 +71,12 @@ export function isReservedName(name) {
   return typeof name !== "string" || !name || RESERVED_KEYS.has(name) || /[\0/\\]/.test(name) || name === "." || name === "..";
 }
 export function sanitizePlainObject(obj) {
-  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return obj;
+  if (Array.isArray(obj)) return obj.map((v) => sanitizePlainObject(v));
+  if (!obj || typeof obj !== "object") return obj;
   const out = Object.create(null);
   for (const [k, v] of Object.entries(obj)) {
     if (RESERVED_KEYS.has(k)) continue;
-    out[k] = v && typeof v === "object" && !Array.isArray(v) ? sanitizePlainObject(v) : v;
+    out[k] = v && typeof v === "object" ? sanitizePlainObject(v) : v;
   }
   return out;
 }
@@ -147,6 +148,7 @@ export function isSafeCustomRegex(source) {
       continue;
     } else if (ch === "|") {
       groups[groups.length - 1].alternation = true; groups[groups.length - 1].bars += 1; i += 1;
+      unboundedEnd = -1;
       if (groups.length === 1) {
         if (!altFits()) return false;
         unbounded = 0; anchored = trimmed[i] === "^";

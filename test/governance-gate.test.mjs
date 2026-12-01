@@ -6,9 +6,13 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { assertLocalFs, withFileLock } from "../scripts/core/io.mjs";
+import { sanitizePlainObject } from "../scripts/governance/constants.mjs";
 import { classifyCommand, isStrictlyReadOnlyShell, readGitLedger, readTurnLedger } from "../scripts/governance/fact-ledger.mjs";
 import { classifyRisk, decideVerificationGate, detectDestructiveEdit } from "../scripts/governance/decide-gate.mjs";
 import { handlePreToolGate } from "../scripts/pre-tool-gate.mjs";
+import { createMcpServerHandler } from "../scripts/mcp/server.mjs";
+import { parseQuark } from "../scripts/ham/plan.mjs";
+import { executeGraphCommand, EXIT } from "../scripts/graph/cli.mjs";
 
 function makeGitRepo(prefix) {
   const dir = mkdtempSync(join(tmpdir(), `hstack-t2-${prefix}-`));
@@ -148,5 +152,34 @@ test("보안 불변식 4 & 5: 죽은 PID 잠금 회수와 fail-closed 로컬 파
     assert.throws(() => assertLocalFs("/tmp/Dropbox/project"), { code: "ERR_UNSUPPORTED_FS" });
     assert.throws(() => assertLocalFs(dir, { probeFs: () => "nfs4" }), { code: "ERR_UNSUPPORTED_FS" });
     assert.ok(assertLocalFs(dir, { probeFs: () => "ext4" }));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("독립 감사 보안 회귀 5종: 체인 셸 우회·Claude MCP 스푸핑·Graph 리스 토큰·HAM 경로 정규화·배열 예약어", () => {
+  // 1. 검증 명령 체인에 쓰기 구문이 섞이면 mutation으로 차단
+  assert.equal(classifyCommand("npm test && echo evil > src/app.mjs"), "mutation");
+  assert.equal(classifyCommand("npm test && git status"), "verification");
+  // 2. Claude 호스트에서 토큰 없이 _session 스푸핑 거부
+  const claudeMcp = createMcpServerHandler({ host: "claude", cwd: process.cwd() });
+  const spoof = claudeMcp({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "manage_handoff", arguments: { action: "list", _session: { cwd: "/tmp", transcriptPath: "/tmp/x" } } } });
+  assert.equal(spoof.result.isError, true);
+  // 3. HAM readScope/oracleScope 탈출 차단 및 ./a.js === a.js 겹침 감지
+  assert.equal(parseQuark({ goal: "x", units: [{ id: "u1", writeScope: ["src/a.mjs"], readScope: ["../secret"] }] }).code, "ERR_HAM_PATH_ESCAPE");
+  assert.equal(parseQuark({ goal: "x", units: [{ id: "u1", writeScope: ["./src/a.mjs"] }, { id: "u2", writeScope: ["src/a.mjs"] }] }).code, "ERR_HAM_SCOPE_OVERLAP");
+  // 4. 배열 내부 객체 예약어 정제
+  const cleaned = sanitizePlainObject(JSON.parse('[{"__proto__":{"x":1},"ok":true}]'));
+  assert.equal(cleaned[0].ok, true);
+  assert.equal(Object.hasOwn(cleaned[0], "__proto__"), false);
+  // 5. Graph heartbeat/commit 활성 리스 토큰 생략 시 충돌 거부 + __proto__ task id 차단
+  const dir = mkdtempSync(join(tmpdir(), "hstack-t2-gsec-"));
+  try {
+    const root = join(dir, ".g");
+    const run = (argv) => executeGraphCommand([...argv, "--root", root], { probeFs: () => "ext4" });
+    assert.equal(run(["init"]).exitCode, EXIT.OK);
+    assert.equal(run(["create", "r1", "--json", JSON.stringify({ tasks: [{ id: "t1" }] })]).exitCode, EXIT.OK);
+    assert.equal(run(["claim", "--run", "r1", "--worker", "w1"]).exitCode, EXIT.OK);
+    assert.equal(run(["heartbeat", "--run", "r1", "--task", "t1"]).exitCode, EXIT.CONFLICT);
+    assert.equal(run(["commit", "--run", "r1", "--task", "t1"]).exitCode, EXIT.CONFLICT);
+    assert.equal(run(["inject-repair", "--run", "r1", "--json", JSON.stringify({ task: { id: "__proto__" } })]).exitCode, EXIT.DATA);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

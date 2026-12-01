@@ -1,7 +1,7 @@
 // 계층 4 HAM: 트리거 감지, Quark 검증, 티어 결정(T1/T2/T3), plan/pin/converge 상태 머신, HSTACK-RECEIPT v1
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, posix, resolve } from "node:path";
 import {
   canonicalJson, computeWorkspaceKey, defaultDataDir, ensureDir,
   readJsonSafe, sha256, withFileLock, writeJsonAtomic,
@@ -33,22 +33,21 @@ export function parseQuark(quark) {
     if (!UNIT_ID_RE.test(id) || isReservedName(id)) return err("ERR_HAM_UNIT_ID", `잘못된 단위 ID: ${id}`);
     if (seenIds.has(id)) return err("ERR_HAM_DUPLICATE_UNIT", `중복 단위 ID: ${id}`);
     seenIds.add(id);
-    const writeScope = Array.isArray(u.writeScope) ? u.writeScope.filter((p) => typeof p === "string" && p.trim()) : [];
+    const normScopes = (arr) => (Array.isArray(arr) ? arr.filter((p) => typeof p === "string" && p.trim()).map((p) => posix.normalize(p.replace(/\\/g, "/")).replace(/^\.\//, "")) : []);
+    const hasEscape = (arr) => arr.some((p) => !p || p.startsWith("/") || p === ".." || p.startsWith("../") || p.includes("\0"));
+    const writeScope = normScopes(u.writeScope);
+    const readScope = normScopes(u.readScope);
+    const oracleScope = normScopes(u.oracleScope);
     if (writeScope.length === 0) return err("ERR_HAM_WRITE_SCOPE_EMPTY", `단위 '${id}'에 writeScope가 비어 있습니다.`);
-    if (writeScope.some((p) => p.startsWith("/") || p.includes(".."))) {
+    if (hasEscape(writeScope) || hasEscape(readScope) || hasEscape(oracleScope)) {
       return err("ERR_HAM_PATH_ESCAPE", `단위 '${id}'의 경로가 저장소 바깥을 가리킵니다.`);
     }
     const gateArgv = Array.isArray(u.gateArgv) ? u.gateArgv.map(String).filter(Boolean) : [];
-    const oracleScope = Array.isArray(u.oracleScope) ? u.oracleScope.map(String).filter(Boolean) : [];
     if (gateArgv.length > 0 && oracleScope.length === 0) {
       return err("ERR_HAM_ORACLE_SCOPE_REQUIRED", `단위 '${id}'에 gateArgv가 있으면 oracleScope가 필수입니다.`);
     }
     units.push({
-      id,
-      writeScope,
-      readScope: Array.isArray(u.readScope) ? u.readScope.map(String) : [],
-      oracleScope,
-      gateArgv,
+      id, writeScope, readScope, oracleScope, gateArgv,
       dependsOn: Array.isArray(u.dependsOn) ? u.dependsOn.map(String) : [],
       expect: u.expect === "green" ? "green" : "red",
       estimatedMinutes: Number.isFinite(Number(u.estimatedMinutes)) ? Number(u.estimatedMinutes) : 5,

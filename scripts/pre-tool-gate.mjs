@@ -1,8 +1,7 @@
 // 계층 3 훅: PreToolUse 게이트 (P1-2 지속 강제 위임 + 셸 쓰기 차단, 서킷브레이커, 마커 위조 차단, 1회용 MCP 컨텍스트 주입)
-import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { defaultDataDir, runHookCli } from "./core/io.mjs";
+import { defaultDataDir, openNoFollowRead, runHookCli } from "./core/io.mjs";
 import {
   extractFilePathsFromToolArgs, findSubagentPrompt, findSubagentType,
   formatPreToolResponse, HOSTS, issueMcpContext, normalizeHookInput, shortMcpToolName,
@@ -29,7 +28,7 @@ function extractWriteTargets(toolName, args, cwd) {
       const p = String(e?.path ?? "");
       if (!p) continue;
       let existing = "";
-      try { const abs = resolve(cwd, p); if (existsSync(abs)) existing = readFileSync(abs, "utf8"); } catch {}
+      try { existing = openNoFollowRead(resolve(cwd, p), 512 * 1024) ?? ""; } catch {}
       if (typeof e.create === "string") items.push({ path: p, target: existing, replacement: e.create });
       else if (Array.isArray(e.hunks)) {
         for (const h of e.hunks) items.push({ path: p, target: String(h.target ?? ""), replacement: String(h.replacement ?? "") });
@@ -42,7 +41,7 @@ function extractWriteTargets(toolName, args, cwd) {
   let target = String(args?.Target ?? args?.old_string ?? args?.TargetContent ?? "");
   const replacement = String(args?.Replacement ?? args?.new_string ?? args?.Content ?? args?.content ?? args?.CodeContent ?? "");
   if (!target && (toolName === "write_file" || toolName === "write_to_file")) {
-    try { const abs = resolve(cwd, p); if (existsSync(abs)) target = readFileSync(abs, "utf8"); } catch {}
+    try { target = openNoFollowRead(resolve(cwd, p), 512 * 1024) ?? ""; } catch {}
   }
   items.push({ path: p, target, replacement });
   return items;

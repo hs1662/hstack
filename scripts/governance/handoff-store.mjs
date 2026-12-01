@@ -328,7 +328,8 @@ export function loadHandoffSnapshot({ cwd, gitRoot = null, snapshotId = "", gitL
 }
 export function setHandoffPin({ cwd, gitRoot = null, snapshotId, pinned, pinOwner = "", dataDir = defaultDataDir() } = {}) {
   const resolvedRoot = gitRoot || resolveGitRootFast(cwd || process.cwd()) || resolve(cwd || process.cwd());
-  const { dir, lock } = workspaceHandoffDir(cwd || resolvedRoot, resolvedRoot, dataDir);
+  const { dir, lock, unsafeSymlink } = workspaceHandoffDir(cwd || resolvedRoot, resolvedRoot, dataDir, false);
+  if (unsafeSymlink || isSymlink(lock) || !existsSync(dir)) return { ok: false, error: "안전하지 않거나 존재하지 않는 핸드오프 디렉터리입니다." };
   if (!snapshotId) return { ok: false, error: "snapshot_id가 필요합니다." };
   return withFileLock(lock, () => {
     const file = snapshotFile(dir, snapshotId);

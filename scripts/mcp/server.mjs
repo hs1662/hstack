@@ -1,7 +1,8 @@
 // 계층 3 MCP 서버: verify_completion, manage_handoff, ham_plan (stdio JSON-RPC 2.0 + 핸들러 직접 테스트 지원)
 import { createInterface } from "node:readline";
+import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
-import { defaultDataDir, safeParseJson } from "../core/io.mjs";
+import { defaultDataDir, isSymlink, safeParseJson } from "../core/io.mjs";
 import { consumeMcpContext, HOSTS, translateHostToolNames } from "../host/host.mjs";
 import { DEFAULT_CONFIG } from "../governance/constants.mjs";
 import {
@@ -64,6 +65,7 @@ const TOOLS = [
 ];
 function resolveCallContext(toolName, args, defaults = {}) {
   const dataDir = defaults.dataDir ?? defaultDataDir();
+  const requireClaudeToken = defaults.host === HOSTS.CLAUDE || Boolean(process.env.CLAUDE_PLUGIN_ROOT);
   const token = args?._hstack_context_token;
   if (typeof token === "string" && token) {
     const consumed = consumeMcpContext(toolName, token, dataDir);
@@ -71,11 +73,16 @@ function resolveCallContext(toolName, args, defaults = {}) {
     if (consumed === null) return { error: "유효하지 않은 MCP 컨텍스트 토큰입니다." };
     return { ...consumed, host: HOSTS.CLAUDE, dataDir };
   }
+  if (requireClaudeToken) {
+    return { error: "Claude 호스트에서는 PreToolUse 훅이 발급한 1회용 _hstack_context_token이 필수입니다." };
+  }
   const sess = args?._session && typeof args._session === "object" ? args._session : {};
+  const sessCwd = typeof sess.cwd === "string" && isAbsolute(sess.cwd) && !isSymlink(sess.cwd) ? sess.cwd : undefined;
+  const sessTp = typeof sess.transcriptPath === "string" && isAbsolute(sess.transcriptPath) && !isSymlink(sess.transcriptPath) ? sess.transcriptPath : undefined;
   return {
     conversationId: String(sess.conversationId ?? defaults.conversationId ?? process.env.HSTACK_CONVERSATION_ID ?? ""),
-    cwd: String(sess.cwd ?? defaults.cwd ?? process.env.HSTACK_CWD ?? process.cwd()),
-    transcriptPath: String(sess.transcriptPath ?? defaults.transcriptPath ?? process.env.HSTACK_TRANSCRIPT_PATH ?? ""),
+    cwd: String(sessCwd ?? defaults.cwd ?? process.env.HSTACK_CWD ?? process.cwd()),
+    transcriptPath: String(sessTp ?? defaults.transcriptPath ?? process.env.HSTACK_TRANSCRIPT_PATH ?? ""),
     host: defaults.host ?? HOSTS.ANTIGRAVITY,
     dataDir,
   };
