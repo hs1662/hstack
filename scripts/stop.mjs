@@ -1,150 +1,46 @@
-#!/usr/bin/env node
-
-import { appendAuditRecord } from "./governance/audit-log.mjs";
-import { PASSING_VERDICTS } from "./governance/constants.mjs";
-import { readFactLedgerAndSteps, readGitLedger } from "./governance/fact-ledger.mjs";
-import { mergeShellWrittenFiles, resolveEffectiveConversationKey } from "./governance/handoff-store.mjs";
-import { isDirectExecution, loadHookContext, parseHookPayload, payloadTranscriptPath, runHookCli } from "./hook-io.mjs";
-import { DRIFT_MARKER, GATE_STOP_MARKER, decideStopAction } from "./transcript.mjs";
-
-const GLOBAL_STOP_EXECUTION_CAP = 2;
-
-const DUAL_VIOLATION_REASON = `${GATE_STOP_MARKER} ${DRIFT_MARKER}[대상:응답] 이번 턴에서 파일을 수정했으나 완료 검증 도구를 통과하지 않았고 직전 최종 응답도 영어로 작성되었다. 먼저 내장 완료 검증 도구를 호출해 변경 사항과 검증 결과를 대조받아 통과한 뒤, 최종 응답을 자연스러운 한국어 문장으로 다시 작성하라.`;
-
-const GATE_ONLY_REASON = `${GATE_STOP_MARKER} 이번 턴에서 파일을 수정했으나 수정 이후 완료 검증 도구를 통과한 기록이 없다. 지금 즉시 내장 완료 검증 도구를 호출해 수정 파일과 검증 실행 결과를 대조받아 통과한 뒤 최종 보고를 작성하라.`;
-
-function tryLogStopTelemetry(payload, info) {
-  try {
-    const rawConversationId = payload.conversationId ?? payload.conversation_id;
-    const conversationId = typeof rawConversationId === "string" ? rawConversationId.trim() : "";
-    appendAuditRecord({
-      ts: new Date().toISOString(),
-      event: "stop_decision",
-      conversationId,
-      decision: info.decision,
-      gateViolation: info.gateViolation,
-      gateBlockedThisTurn: info.gateBlockedThisTurn,
-      langDrift: info.langDrift,
-      executionNum: info.executionNum,
+// 계층 3 훅: Stop (미검증 수정 차단, Claude Stop 시 토큰 회계·자동 체크포인트 갱신)
+import { fileURLToPath } from "node:url";
+import { defaultDataDir, runHookCli } from "./core/io.mjs";
+import { claudeStopBlock, HOSTS, normalizeHookInput } from "./host/host.mjs";
+import { DEFAULT_CONFIG, VERIFICATION_TOOL_NAMES } from "./governance/constants.mjs";
+import { loadProjectConfig, readGitLedger, readTurnLedger } from "./governance/fact-ledger.mjs";
+import {
+  readSessionState, saveAutoCheckpoint, updateSessionPollutionState,
+} from "./governance/handoff-store.mjs";
+export function handleStop(rawInput, opts = {}) {
+  const input = normalizeHookInput(rawInput, opts.host);
+  const dataDir = opts.dataDir ?? defaultDataDir();
+  const cfg = { ...DEFAULT_CONFIG, ...loadProjectConfig(input.cwd) };
+  const ledger = input.transcriptPath ? readTurnLedger(input.transcriptPath, input.cwd) : null;
+  // 1. Stop 시점 최신 토큰 회계 갱신 (P1-3: firstContextTokens 전달) + 오염 시 자동 체크포인트 선저장
+  let session = input.conversationId ? readSessionState(input.conversationId, dataDir) : null;
+  if (input.conversationId && ledger?.latestUsage) {
+    session = updateSessionPollutionState(input.conversationId, ledger.latestUsage, {
+      dataDir, config: cfg,
+      firstContextTokens: ledger.firstContextTokens,
+      transcriptPath: input.transcriptPath,
+      stepIndex: ledger.latestPlannerStepIndex,
     });
-  } catch {
   }
-}
-
-export function handleStop(stdinText, readTextFile) {
-  const payload = parseHookPayload(stdinText, "Stop");
-  if (!payload) {
-    return {};
+  if (session?.pollutionAlert && cfg.autoCheckpoint) {
+    const git = readGitLedger(input.cwd);
+    saveAutoCheckpoint({
+      cwd: input.cwd, gitRoot: git.gitRoot, gitLedger: git, ledger, sessionState: session,
+      conversationId: input.conversationId, dataDir,
+    });
   }
-  const rawTerminationReason = payload.terminationReason ?? payload.termination_reason;
-  const terminationReason = typeof rawTerminationReason === "string" ? rawTerminationReason.trim() : "";
-  if (terminationReason !== "NO_TOOL_CALL") {
-    return {};
-  }
-
-  const executionNum = Number(payload.executionNum ?? payload.execution_num ?? 0);
-  if (Number.isFinite(executionNum) && executionNum >= GLOBAL_STOP_EXECUTION_CAP) {
-    if (typeof readTextFile !== "function" && loadHookContext(stdinText, "Stop", readTextFile)?.steps.length > 0) {
-      tryLogStopTelemetry(payload, {
-        decision: "allow_cap",
-        gateViolation: false,
-        gateBlockedThisTurn: false,
-        langDrift: false,
-        executionNum,
-      });
+  // 재진입 루프 방지
+  if (input.stopHookActive) return {};
+  // 2. 비면제 코드 수정이 있는데 완료 검증 게이트(verify_completion)를 통과하지 못한 경우 Stop 차단
+  if (ledger?.available && ledger.hasNonExemptWrite) {
+    const gateDoneAfterWrite = ledger.lastGatePassed && ledger.lastGateStepIndex >= ledger.lastWriteStepIndex;
+    if (!gateDoneAfterWrite) {
+      const reason = "[완료 검증 누락] 이번 턴에서 수정한 코드가 있으나 완료 검증 게이트(`mcp_hstack_gate_verify_completion`) 통과 기록이 없습니다. 검증 명령을 실행하고 완료 검증 도구를 통과한 뒤 응답을 마무리하세요.";
+      return input.host === HOSTS.CLAUDE ? claudeStopBlock(reason) : { decision: "block", reason };
     }
-    return {};
   }
-
-  const cwd = typeof payload.cwd === "string" && payload.cwd.trim().length > 0 ? payload.cwd : "";
-  const transcriptPath = payloadTranscriptPath(payload);
-  let ledger = null;
-  let steps;
-  let gitLedger = { gitRoot: "", gitDirtyFiles: new Set(), dirtyFilesAvailable: false };
-  if (typeof readTextFile !== "function" && transcriptPath.length > 0) {
-    gitLedger = cwd.length > 0 ? readGitLedger(cwd) : gitLedger;
-    ({ ledger, steps } = readFactLedgerAndSteps(transcriptPath, cwd, gitLedger.gitRoot || ""));
-  } else {
-    steps = loadHookContext(stdinText, "Stop", readTextFile)?.steps ?? [];
-  }
-  if (steps.length === 0) {
-    return {};
-  }
-  const rawConversationId = payload.conversationId ?? payload.conversation_id;
-  const conversationKey = resolveEffectiveConversationKey(typeof rawConversationId === "string" ? rawConversationId : "", cwd);
-  const undiffableShellWrite = Boolean(
-    ledger?.transcriptAvailable &&
-      mergeShellWrittenFiles(ledger, {
-        conversationKey,
-        cwd,
-        dirtyFiles: gitLedger.gitDirtyFiles,
-        dirtyFilesAvailable: gitLedger.dirtyFilesAvailable,
-      }),
-  );
-
-  const isReadOnlyGovernanceRole = ledger?.sessionRole === "auditor" || ledger?.sessionRole === "challenger";
-  const hasPendingAsyncAuditor = Boolean(ledger && ledger.pendingAsyncAuditsAfterLastWrite > 0);
-  const hasPendingAsyncChallenges = Boolean(ledger && ledger.pendingAsyncChallengesAfterLastWrite > 0);
-  const gateBlockedThisTurn = Boolean(ledger?.gateBlockedThisTurn);
-  const hasPassingPostWriteGate = Boolean(
-    ledger &&
-      ledger.turnGateAttempts.some(
-        (attempt) => attempt.stepIndex > ledger.lastWriteStepIndex && PASSING_VERDICTS.has(attempt.verdict),
-      ),
-  );
-  const gateViolation = Boolean(
-    !isReadOnlyGovernanceRole &&
-      !hasPendingAsyncAuditor &&
-      !hasPendingAsyncChallenges &&
-      ledger &&
-      ledger.transcriptAvailable &&
-      (ledger.turnWrittenFiles.size > 0 || undiffableShellWrite) &&
-      !hasPassingPostWriteGate,
-  );
-
-  const langDecision = decideStopAction(steps, {
-    lastUserInput: payload.lastUserInput ?? payload.last_user_input,
-    continuationActive: (payload.continuationActive ?? payload.continuation_active) === true,
-    terminationReason,
-  });
-  const langDrift = langDecision.action === "continue";
-  const shouldBlockGate = gateViolation && !gateBlockedThisTurn;
-
-  let result = {};
-  let telemetryDecision = "allow";
-
-  if (shouldBlockGate && langDrift) {
-    telemetryDecision = "continue_dual";
-    result = {
-      decision: "continue",
-      reason: DUAL_VIOLATION_REASON,
-    };
-  } else if (shouldBlockGate) {
-    telemetryDecision = "continue_gate";
-    result = {
-      decision: "continue",
-      reason: GATE_ONLY_REASON,
-    };
-  } else if (langDrift) {
-    telemetryDecision = "continue_lang";
-    result = langDecision.reasonMessage
-      ? { decision: "continue", reason: langDecision.reasonMessage }
-      : { decision: "continue" };
-  }
-
-  if (typeof readTextFile !== "function" && result.decision === "continue") {
-    tryLogStopTelemetry(payload, {
-      decision: telemetryDecision,
-      gateViolation,
-      gateBlockedThisTurn,
-      langDrift,
-      executionNum: Number.isFinite(executionNum) ? executionNum : 0,
-    });
-  }
-
-  return result;
+  return {};
 }
-
-if (isDirectExecution(import.meta.url)) {
-  runHookCli(handleStop);
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  runHookCli((raw) => handleStop(raw));
 }

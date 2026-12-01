@@ -1,49 +1,54 @@
-#!/usr/bin/env node
-// Closes a ham oracle measurement with the success or failure the host reports. The output body is never read.
-import { resolveEffectiveConversationKey } from "./governance/handoff-store.mjs";
-import { recordShellTreeAfter } from "./governance/shell-tree.mjs";
-import { treeOid } from "./ham/receipt.mjs";
-import { latestPlan, recordOracleEnd } from "./ham/runs.mjs";
-import { isDirectExecution, parseHookPayload, resolvePluginDataDir, runHookCli } from "./hook-io.mjs";
-
-export function recordHamOracleEnd({ conversationId = "", cwd = "", toolUseId = "", ok, dataDir = resolvePluginDataDir() }) {
-  if (!cwd) return false;
-  try {
-    const conversationKey = resolveEffectiveConversationKey(conversationId, cwd);
-    // Only a pass needs the tree; failing to read it leaves null, which the receipt treats as stale.
-    let tree = null;
-    if (ok) {
-      try { tree = treeOid(latestPlan(dataDir, conversationKey)?.root); } catch {}
-    }
-    return recordOracleEnd(dataDir, conversationKey, { toolUseId: String(toolUseId ?? ""), ok, tree });
-  } catch {
-    return false;
+// 계층 3 훅: PostToolUse (명령 실행 결과 기록 + 실패 시 실시간 스래싱 탐지 및 자동 체크포인트 선저장)
+import { fileURLToPath } from "node:url";
+import { defaultDataDir, runHookCli } from "./core/io.mjs";
+import { agyContext, claudeContext, HOSTS, normalizeHookInput } from "./host/host.mjs";
+import { buildForcedDelegationMessage } from "./governance/constants.mjs";
+import { loadProjectConfig, readGitLedger, readTurnLedger } from "./governance/fact-ledger.mjs";
+import {
+  evaluateThrashing, markAutoHandoffTurn, readSessionState,
+  saveAutoCheckpoint, updateSessionPollutionState,
+} from "./governance/handoff-store.mjs";
+export function handlePostToolUse(rawInput, opts = {}) {
+  const input = normalizeHookInput(rawInput, opts.host);
+  const dataDir = opts.dataDir ?? defaultDataDir();
+  const isFailure = Boolean(input.toolError) || input.eventName === "PostToolUseFailure"
+    || (typeof input.toolResult === "object" && input.toolResult?.is_error === true);
+  if (!isFailure || !input.conversationId) return {};
+  const cfg = loadProjectConfig(input.cwd);
+  const ledger = input.transcriptPath ? readTurnLedger(input.transcriptPath, input.cwd) : null;
+  let session = readSessionState(input.conversationId, dataDir);
+  const cmd = String(input.toolArgs?.CommandLine ?? input.toolArgs?.command ?? "");
+  const isCurrentVerifyFail = cmd && /test|lint|check|build|pytest|jest|vitest|tiers\.mjs/i.test(cmd);
+  const notYetRecorded = Boolean(input.toolUseId) && ledger?.available && !ledger.failedCommands.some((c) => c.command === cmd && c.stepIndex >= ledger.latestPlannerStepIndex);
+  const extraFail = (!ledger?.available || input.eventName === "PostToolUseFailure" || notYetRecorded) ? 1 : 0;
+  const totalFailures = (ledger?.turnToolFailures ?? 0) + extraFail;
+  if (ledger?.latestUsage || totalFailures >= 4) {
+    session = updateSessionPollutionState(input.conversationId, ledger?.latestUsage ?? session?.lastUsage ?? {}, {
+      dataDir, config: cfg, firstContextTokens: ledger?.firstContextTokens,
+      transcriptPath: input.transcriptPath, stepIndex: ledger?.latestPlannerStepIndex,
+      failedExecutionsInTurn: totalFailures,
+    });
   }
+  const thrash = evaluateThrashing({
+    turnToolFailures: totalFailures,
+    turnVerifyFailures: (ledger?.turnVerifyFailures ?? 0) + (isCurrentVerifyFail ? extraFail : 0),
+    gateDenialCount: ledger?.gateDenialCount ?? 0,
+    pollutionAlert: session?.pollutionAlert ?? false,
+    effectiveContextTokens: session?.effectiveContextTokens ?? 0,
+    dynamicContextTokens: session?.dynamicContextTokens ?? 0,
+    canaryStatus: session?.languageCanary?.status ?? "healthy",
+  }, cfg);
+  if (!thrash.isThrashing) return {};
+  const turnKey = ledger?.lastUserStepIndex ?? 0;
+  markAutoHandoffTurn(input.conversationId, turnKey, thrash.reasons, dataDir);
+  const git = readGitLedger(input.cwd);
+  const saved = saveAutoCheckpoint({
+    cwd: input.cwd, gitRoot: git.gitRoot, gitLedger: git, ledger, sessionState: session,
+    conversationId: input.conversationId, dataDir,
+  });
+  const msg = buildForcedDelegationMessage(thrash.reasons, Boolean(saved));
+  return input.host === HOSTS.CLAUDE ? claudeContext(input.eventName || "PostToolUse", msg) : agyContext(msg);
 }
-
-// Closes the tree measurement PreToolUse opened for this call, whether the call passed or failed.
-export function recordShellTreeEnd({ conversationId = "", cwd = "", toolUseId = "", unmeasurable = false, dataDir = resolvePluginDataDir() }) {
-  if (!cwd) return false;
-  return recordShellTreeAfter({ dataDir, conversationKey: resolveEffectiveConversationKey(conversationId, cwd), toolUseId, cwd, unmeasurable });
-}
-
-// Agy PostToolUse: `error` is present when the tool failed.
-export function handlePostToolUse(stdinText, options = {}) {
-  const payload = parseHookPayload(stdinText, "PostToolUse");
-  const toolCall = payload?.toolCall;
-  if (!payload || toolCall?.name !== "run_command") return {};
-  const error = payload.error ?? payload.raw?.error;
-  const call = {
-    conversationId: typeof payload.conversationId === "string" ? payload.conversationId : "",
-    cwd: typeof payload.cwd === "string" ? payload.cwd : "",
-    toolUseId: toolCall.id ?? "",
-    ...(options.dataDir ? { dataDir: options.dataDir } : {}),
-  };
-  recordHamOracleEnd({ ...call, ok: !(typeof error === "string" ? error.trim() : error) });
-  recordShellTreeEnd(call);
-  return {};
-}
-
-if (isDirectExecution(import.meta.url)) {
-  runHookCli(handlePostToolUse);
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  runHookCli((raw) => handlePostToolUse(raw));
 }

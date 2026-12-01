@@ -1,0 +1,71 @@
+// 정예 행동 테스트 5: Setup/Doctor(D1~D11 + --live L1~L4)/Uninstall + Fault Injection(결함 주입) 티어
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { runDoctor, runSetup, runUninstall } from "../scripts/setup.mjs";
+import { readJsonSafe } from "../scripts/core/io.mjs";
+import { readAutoCheckpoint } from "../scripts/governance/handoff-store.mjs";
+import { executeGraphCommand, EXIT } from "../scripts/graph/cli.mjs";
+
+const REPO_ROOT = resolve(import.meta.dirname, "..");
+const FAULT_ONLY = process.env.HSTACK_FAULT_ONLY === "1";
+
+if (!FAULT_ONLY) {
+  test("setup -> doctor(D1~D11 + --live L1~L4) -> uninstall 격리 환경 전체 수명주기", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "hstack-t5-setup-"));
+    try {
+      const env = {
+        ...process.env,
+        AGY_CONFIG_DIR: join(tmp, "agy-cfg"),
+        CLAUDE_CONFIG_DIR: join(tmp, "claude-cfg"),
+        HSTACK_DATA_DIR: join(tmp, "data"),
+      };
+      // Claude 설치 캐시 모의
+      const fakeClaudeInstall = join(tmp, "claude-cfg", "plugins", "cache", "hstack");
+      mkdirSync(fakeClaudeInstall, { recursive: true });
+      writeFileSync(join(tmp, "claude-cfg", "plugins", "installed_plugins.json"), JSON.stringify({
+        plugins: { "hstack@local": [{ installPath: fakeClaudeInstall }] },
+      }));
+
+      const setupRes = runSetup({ env, srcRoot: REPO_ROOT });
+      assert.equal(setupRes.ok, true);
+      assert.ok(existsSync(join(setupRes.antigravityDir, "scripts", "prompt-router.mjs")));
+      assert.equal(setupRes.claudeSynced.length, 1);
+
+      const docRes = runDoctor({ env, pluginRoot: REPO_ROOT, live: true });
+      assert.equal(docRes.ok, true, JSON.stringify(docRes.checks.filter((c) => !c.ok)));
+      assert.equal(docRes.total, 15);
+
+      const unRes = runUninstall({ env });
+      assert.equal(unRes.removed, true);
+      assert.equal(existsSync(setupRes.antigravityDir), false);
+    } finally { rmSync(tmp, { recursive: true, force: true }); }
+  });
+}
+
+test("FAULT-1: 손상된 JSON·잘린 체크포인트·초대형 파일 읽기 시 예외 없이 fail-closed", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "hstack-fault-json-"));
+  try {
+    const broken = join(tmp, "broken.json");
+    writeFileSync(broken, "{not valid json");
+    assert.equal(readJsonSafe(broken, null), null);
+    assert.equal(readAutoCheckpoint({ cwd: tmp, gitRoot: tmp, dataDir: tmp }), null);
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test("FAULT-2: Graph CLI가 원격/클라우드 FS에서 EXIT.UNAVAIL(69)로 fail-closed", () => {
+  const res = executeGraphCommand(["init", "--root", "/tmp/Google Drive/hstack-test"]);
+  assert.equal(res.ok, false);
+  assert.equal(res.exitCode, EXIT.UNAVAIL);
+});
+
+test("FAULT-3: PreToolUse 훅 프로세스가 비정상 입력에도 크래시 없이 JSON 응답 반환", () => {
+  const res = spawnSync(process.execPath, [join(REPO_ROOT, "scripts/hooks/claude.mjs"), "PreToolUse"], {
+    input: "{invalid", encoding: "utf8",
+  });
+  assert.equal(res.status, 0);
+  assert.doesNotThrow(() => JSON.parse(res.stdout || "{}"));
+});

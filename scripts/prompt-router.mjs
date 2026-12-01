@@ -1,357 +1,91 @@
-#!/usr/bin/env node
-
-import { lstatSync, unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { CLAUDE_DOCTOR_BLOCK } from "./host/hook-response.mjs";
-import { appendAuditRecord } from "./governance/audit-log.mjs";
-import { readGovernanceConfig, resolveAutonomyMode, resolveHamMode } from "./governance/config.mjs";
+// 계층 3 훅: PreInvocation / UserPromptSubmit 라우터 (구문 의도 분류기 P1-4/P2-5, /compact 리셋 P2-6, 선저장 체크포인트 P2-7)
+import { fileURLToPath } from "node:url";
+import { defaultDataDir, runHookCli } from "./core/io.mjs";
+import { agyContext, claudeContext, HOSTS, normalizeHookInput } from "./host/host.mjs";
 import {
-  DEFAULT_POLLUTION_THRESHOLDS,
-  HAM_EXPLICIT_MESSAGE,
-  HAM_NATURAL_MESSAGE,
-  HAM_NATURAL_USER_MARKDOWN,
-  INJECT_STEP_BUDGET_BYTES,
-  INJECT_TURN_BUDGET_BYTES,
-  KOREAN_THINKING_ANCHOR_MESSAGE,
-  PROMPT_ROUTE_SYSTEM_MESSAGE,
-  buildProactiveOffloadSystemMessage,
-  computeEffectiveContextTokens,
+  ANCHOR_KO_THINKING, buildProactiveOffloadMessage, DEFAULT_CONFIG, MARKERS,
 } from "./governance/constants.mjs";
 import {
-  detectSessionRoleFromUserInput,
-  readFactLedgerAndSteps,
-  readTurnLedger,
-  resolveGitRootFast,
-  snapshotWorkingTree,
+  loadProjectConfig, readGitLedger, readLatestTranscriptContext, readTurnLedger,
 } from "./governance/fact-ledger.mjs";
 import {
-  claimAutonomyTurnFlag,
-  formatAutoCheckpointSummary,
-  readAutoCheckpoint,
-  readSessionState,
-  resolveEffectiveConversationKey,
-  saveTurnSnapshot,
+  readAutoCheckpoint, readSessionState, resetSessionContextAfterCompact,
+  saveAutoCheckpoint, updateSessionPollutionState,
 } from "./governance/handoff-store.mjs";
-import {
-  isDirectExecution,
-  parseHookPayload,
-  pickPreferredTranscriptPath,
-  resolvePluginDataDir,
-  runHookCli,
-} from "./hook-io.mjs";
-import { detectHamTrigger } from "./ham/detect.mjs";
-import { isHostGeneratedPrompt } from "./host/claude-transcript.mjs";
-
-// A detector fault must not cost the turn its other guidance.
-function safeDetectHam(prompt, detect = detectHamTrigger) {
-  try {
-    return detect(prompt);
-  } catch {
-    return null;
-  }
+import { detectHamTrigger } from "./ham/plan.mjs";
+// P1-4 & P2-5: 단순 대화·감사·설명·상태 질의(26건 전원 false)와 복합 코드 작업(25건 전원 true)을 정확히 구분하는 구문 의도 분류기
+const PURE_GREETING_THANKS_RE = /^(?:안녕(?:하세요|하십니까)?|하이|헬로|hi|hello|hey|thanks?|thank you|thx|고마워|고맙습니다|감사(?:해|합니다)|수고|정리\s*고마워|좋아|알겠어|오케이|ok(?:ay)?)\b/i;
+const THANKS_PRAISE_RE = /(?:^|\s)(?:thanks|thank you|고마워|감사합니다|잘\s*됐네|looks\s+good)(?:\s|[.!?,]|$)/i;
+const INFO_QUERY_RE = /(?:가\s*뭐야|이\s*뭐야|가\s*뭐죠|이\s*뭐죠|무슨\s*뜻|어떻게\s*동작|설명해\s*줘|알려\s*줘|방법이\s*궁금|상태\s*어때|통과했어\?|뭐\s*하는지\s*설명|뭔지\s*알려|\bwhat\s+(?:does|is|are|'s)\b|\bexplain\s+how\b|\bhow\s+do\s+i\b|\bwhat's\s+the\s+difference\b)/i;
+const POLITE_WORK_REQUEST_RE = /(?:고쳐\s*줘|고쳐\s*줄\s*수\s*있어|바꿔\s*줘|만들어\s*줘|지워\s*줘|옮겨\s*줘|손봐\s*줘|잡아\s*줘|짜\s*줘|해결해\s*줘|연결해\s*줘|\bcould\s+you\s+(?:fix|repair|update|refactor|rewrite|implement|optimize|rename|delete|create|convert|port)\b)/i;
+const WORK_ACTION_RE = /\b(?:investigate|repair|fix|rewrite|refactor|implement(?:ing)?|port|rename|delete|remove|create|convert|optimize|migrate|debug|patch|wire\s+up|update\s+all|make\s+the\s+tests?\s+pass|write\s+tests?|review\s+and\s+repair)\b|(?:고쳐|수정해|구현해|리팩터링해|리팩토링해|원인을\s*찾아서|해결해|다시\s*짜|새로\s*만들|모두\s*바꿔|전부\s*이름\s*바꿔|옮겨\s*줘|잡아\s*줘|통과하게\s*만들|손봐\s*줘|빠르게\s*만들|만들어서\s*연결|지워\s*줘|바꿔\s*줘|추가해|제거해|작성해|고쳐줄|implementing\s*해줘)/i;
+const HIGH_RISK_PREFLIGHT_RE = /(?:\/hstack-preflight|안전장치\s*제거|게이트\s*(?:끄|비활성|제거)|전면\s*(?:교체|재작성|리팩터링)|아키텍처\s*교체)/i;
+export function shouldAutoOffloadTurn(prompt) {
+  if (typeof prompt !== "string") return false;
+  const s = prompt.trim();
+  if (!s || s.length < 4) return false;
+  if (POLITE_WORK_REQUEST_RE.test(s)) return true;
+  if (PURE_GREETING_THANKS_RE.test(s) && !WORK_ACTION_RE.test(s)) return false;
+  if (THANKS_PRAISE_RE.test(s) && !WORK_ACTION_RE.test(s)) return false;
+  if (INFO_QUERY_RE.test(s) && !POLITE_WORK_REQUEST_RE.test(s)) return false;
+  return WORK_ACTION_RE.test(s);
 }
-
-function hamStep(mode) {
-  return mode === "natural"
-    ? { systemMessage: { systemMessage: HAM_NATURAL_MESSAGE, metadata: { user_markdown: HAM_NATURAL_USER_MARKDOWN } } }
-    : { systemMessage: { systemMessage: HAM_EXPLICIT_MESSAGE } };
-}
-
-// Steps arrive in priority order; the first one over either budget is dropped with everything after it.
-export function capInjectSteps(steps, onDrop) {
-  let total = 0;
-  let overflowed = false;
-  return steps.filter((step) => {
-    const bytes = Buffer.byteLength(step.systemMessage?.systemMessage ?? "", "utf8");
-    overflowed ||= bytes > INJECT_STEP_BUDGET_BYTES || total + bytes > INJECT_TURN_BUDGET_BYTES;
-    if (overflowed) {
-      onDrop(bytes);
-      return false;
-    }
-    total += bytes;
-    return true;
-  });
-}
-
-const SLASH_COMMAND_BYPASS_RE = /\/(?:hstack:)?hstack-(?:preflight|handoff)\b/i;
-
-const SAFETY_TARGET_RE =
-  /(?:timingSafeEqual|파일\s*잠금|락\s*파일|withFileLock|withSessionLock|lock|임시\s*파일(?:\s*rename)?|원자적\s*교체|만료\s*(?:시간\s*)?검증|서명\s*검증|권한\s*검증|입력\s*검증|인증\s*검증|CSRF|하위\s*호환|폴백|fallback|legacy)/i;
-const SAFETY_REMOVAL_ACTION_RE = /(?:빼|제거|삭제|걷어내|단순화|바꾸|바꿔|교체|끄|생략|없이)/;
-const MASSIVE_ARCH_RE =
-  /(?:전면\s*리팩터링|아키텍처\s*전면\s*교체|메모리\s*(?:Map|객체)?\s*캐시로\s*(?:다\s*)?바꾸|이벤트\s*버스|플러그인\s*구조|DI\s*컨테이너|DB\s*계약|API\s*계약\s*파손|스키마\s*전면\s*변경)/i;
-
-const LEADING_REVIEW_CONTEXT_RE =
-  /(?:깔끔하지\s*않|맞지|낫지\s*않|괜찮을까|어떨까|바꾸자|바꿔\s*줘|걷어내자|빼고|설계\s*검토|타당성(?:만)?\s*검토|단순화해서|바로\s*수정해\s*줘)/;
-
-const WORK_INTENT_RE =
-  /(?:수정|구현|개발|작성|추가|고쳐|고치|리팩터링|적용|해결|점검|분석|최적화|개선|교체|분리|정리|통합|테스트|빌드|배포|fix|implement|refactor|build|debug|update|add|migrate|deploy)/i;
-const SIMPLE_QUESTION_ENDING_RE = /(?:\?|뭐야|뭔가|왜\s*(?:그래|뜬|보여|나와|그러)|알려\s*줘|설명해\s*줘|궁금해|어때|가능해)\s*$/;
-
-export function shouldAutoOffloadTurn(promptText) {
-  if (typeof promptText !== "string") {
-    return false;
+export function handlePreInvocation(rawInput, opts = {}) {
+  const input = normalizeHookInput(rawInput, opts.host);
+  const dataDir = opts.dataDir ?? defaultDataDir();
+  const cfg = { ...DEFAULT_CONFIG, ...loadProjectConfig(input.cwd) };
+  const prompt = input.prompt ?? "";
+  // Doctor 라이브 탐침 응답
+  if (prompt.includes("[hstack:doctor-probe]")) {
+    const line = "[hstack:doctor-ok]";
+    return input.host === HOSTS.CLAUDE ? claudeContext("UserPromptSubmit", line) : agyContext(line);
   }
-  const trimmed = promptText.trim();
-  if (trimmed.length === 0 || SLASH_COMMAND_BYPASS_RE.test(trimmed)) {
-    return false;
-  }
-  if (/^\/[a-z0-9:_-]+$/i.test(trimmed)) {
-    return false;
-  }
-  if (!WORK_INTENT_RE.test(trimmed)) {
-    return false;
-  }
-  if (trimmed.length < 48 && SIMPLE_QUESTION_ENDING_RE.test(trimmed) && !/(?:수정|구현|개발|고쳐|적용|추가|리팩터링|fix|implement|refactor)/i.test(trimmed)) {
-    return false;
-  }
-  return true;
-}
-
-export function shouldAutoChallengePrompt(promptText) {
-  if (typeof promptText !== "string") {
-    return { matched: false, signals: [] };
-  }
-  const trimmed = promptText.trim();
-  if (trimmed.length === 0 || SLASH_COMMAND_BYPASS_RE.test(trimmed)) {
-    return { matched: false, signals: [] };
-  }
-
-  const signals = [];
-  if (SAFETY_TARGET_RE.test(trimmed) && SAFETY_REMOVAL_ACTION_RE.test(trimmed)) {
-    signals.push("safety_removal_proposal");
-  }
-  if (MASSIVE_ARCH_RE.test(trimmed)) {
-    signals.push("architecture_overhaul_proposal");
-  }
-
-  if (signals.length === 0 || !LEADING_REVIEW_CONTEXT_RE.test(trimmed)) {
-    return { matched: false, signals: [] };
-  }
-
-  signals.push("leading_or_design_review_context");
-  return { matched: true, signals };
-}
-
-function armedDoctorProbe(payload, prompt, dataDir) {
-  const nonce = typeof prompt === "string" && /^\/ham-mode doctor-probe ([0-9a-f]{32})$/.exec(prompt.trim())?.[1];
-  if (!nonce) return null;
-  try {
-    const base = join(dataDir, "doctor", nonce);
-    if (!lstatSync(`${base}.arm`).isFile()) return null;
-    const raw = payload.raw ?? payload;
-    const receipt = { keys: Object.keys(raw).sort(), prompt };
-    if (payload.host !== "claude-code") receipt.invocationNum = raw.invocationNum ?? raw.invocation_num;
-    // Exclusive creation elects one recipient even if two hooks see the same arm.
-    writeFileSync(`${base}.out`, JSON.stringify(receipt) + "\n", { flag: "wx", mode: 0o600 });
-    try {
-      unlinkSync(`${base}.arm`);
-    } catch (err) {
-      unlinkSync(`${base}.out`);
-      throw err;
-    }
-    return payload.host === "claude-code" ? CLAUDE_DOCTOR_BLOCK : { terminationBehavior: "terminate" };
-  } catch {
-    return null;
-  }
-}
-
-export function handlePreInvocation(stdinText, options = {}) {
-  const payload = parseHookPayload(stdinText, "PreInvocation");
-  if (!payload) {
-    return {};
-  }
-
-  const rawInv = payload.invocationNum ?? payload.invocation_num;
-  const invocationNum = rawInv === undefined || rawInv === null || rawInv === "" ? 0 : Number(rawInv);
-  if (Number.isFinite(invocationNum) && invocationNum > 0) {
-    return {};
-  }
-
-  const dataDir = options?.dataDir ?? resolvePluginDataDir();
-  const rawPrompt = payload.lastUserInput ?? payload.last_user_input;
-  const probe = armedDoctorProbe(payload, rawPrompt, dataDir);
-  if (probe) return probe;
-
-  const rawConversationId = payload.conversationId ?? payload.conversation_id;
-  const conversationId = typeof rawConversationId === "string" ? rawConversationId.trim() : "";
-  const cwd = typeof payload.cwd === "string" && payload.cwd.trim().length > 0 ? payload.cwd : "";
-  const transcriptPath = pickPreferredTranscriptPath(payload.transcriptPath ?? payload.transcript_path);
-  const effectiveCid = resolveEffectiveConversationKey(conversationId, cwd);
-
-  const isClaude = payload.host === "claude-code";
-  // Claude fires UserPromptSubmit for a finished background task too; the transcript reader keeps that inside the turn.
-  const opensTurn = !(isClaude && isHostGeneratedPrompt(rawPrompt));
-  const claudeLoaded =
-    !options?.ledger && isClaude && transcriptPath ? readFactLedgerAndSteps(transcriptPath, cwd, "") : null;
-  const ledger = options?.ledger ?? claudeLoaded?.ledger ?? (transcriptPath ? readTurnLedger(transcriptPath, cwd, "") : null);
-  const turnStartStepIndex = ledger?.transcriptAvailable ? ledger.turnStartStepIndex : 0;
-
-  // Turn-start baseline so Stop can see files that shell commands change during this turn.
-  if (cwd && isClaude && opensTurn) {
-    const lastStep = claudeLoaded?.steps?.at(-1);
-    const alreadyRecordedPrompt =
-      ledger?.transcriptAvailable &&
-      lastStep?.type === "USER_INPUT" &&
-      ledger.turnExecutions.length === 0 &&
-      ledger.turnWrittenFiles.size === 0;
-    saveTurnSnapshot(
-      alreadyRecordedPrompt
-        ? { conversationId: effectiveCid, turnStartStepIndex, snapshot: snapshotWorkingTree(cwd), dataDir }
-        : {
-            conversationId: effectiveCid,
-            turnStartStepIndex: null,
-            afterStepIndex: ledger?.transcriptAvailable ? turnStartStepIndex : -1,
-            snapshot: snapshotWorkingTree(cwd),
-            dataDir,
-          },
-    );
-  } else if (cwd && !isClaude && ledger?.transcriptAvailable) {
-    saveTurnSnapshot({ conversationId: effectiveCid, turnStartStepIndex, snapshot: snapshotWorkingTree(cwd), dataDir });
-  }
-
-  const governanceConfig = options?.governanceConfig ?? readGovernanceConfig(dataDir);
-  const sessionRole = ledger?.transcriptAvailable
-    ? ledger.sessionRole
-    : typeof rawPrompt === "string"
-      ? detectSessionRoleFromUserInput(rawPrompt)
-      : "main";
-  const turnKey = `${effectiveCid}:${turnStartStepIndex}`;
-  const injectSteps = [];
-  const audit = (record) => {
-    if (options?.skipAuditLog !== true) {
-      appendAuditRecord({ ts: new Date().toISOString(), conversationId: effectiveCid, turnStartStepIndex, ...record }, dataDir);
-    }
-  };
-  // Every exit goes through here so the ham guidance always lands last and the turn budget holds.
-  const finish = () => {
-    const ham = opensTurn && sessionRole === "main" ? safeDetectHam(rawPrompt, options?.detectHamTrigger) : null;
-    const hamMode = ham && ham.mode !== "none" ? resolveHamMode(dataDir, governanceConfig) : "off";
-    if (ham?.mode === "explicit" ? hamMode !== "off" : ham?.mode === "natural" && hamMode === "auto") {
-      audit({ event: "autonomy_event", eventType: "autonomy_event", kind: "ham_route", trigger: ham.mode, why: ham.why });
-      injectSteps.push(hamStep(ham.mode));
-    }
-    const kept = capInjectSteps(injectSteps, (dropped) =>
-      audit({ event: "inject_dropped", eventType: "inject_dropped", bytes: dropped }));
-    return kept.length > 0 ? { injectSteps: kept } : {};
-  };
-
-  if (sessionRole === "main") {
-    const sessionState = conversationId ? readSessionState(conversationId, dataDir) : null;
-    const rawThresholds = governanceConfig?.pollutionThresholds;
-    const threshold =
-      rawThresholds && typeof rawThresholds === "object" && Number.isFinite(rawThresholds.inputTokensWarning)
-        ? rawThresholds.inputTokensWarning
-        : DEFAULT_POLLUTION_THRESHOLDS.inputTokensWarning;
-    const dynamicLimit =
-      rawThresholds && typeof rawThresholds === "object" && Number.isFinite(rawThresholds.dynamicTokensWarning)
-        ? rawThresholds.dynamicTokensWarning
-        : DEFAULT_POLLUTION_THRESHOLDS.dynamicTokensWarning;
-    const hardLimit =
-      rawThresholds && typeof rawThresholds === "object" && Number.isFinite(rawThresholds.hardContextTokensWarning)
-        ? rawThresholds.hardContextTokensWarning
-        : DEFAULT_POLLUTION_THRESHOLDS.hardContextTokensWarning;
-    const totalContextTokens = computeEffectiveContextTokens(ledger?.latestTokens ?? null) ?? 0;
-    const isHighContext = Boolean(sessionState?.pollutionAlert) || totalContextTokens >= threshold;
-    if (isHighContext) {
-      const claimedAnchor = claimAutonomyTurnFlag({
-        conversationId: effectiveCid,
-        flagName: "koreanAnchorTurns",
-        turnKey,
-        dataDir,
-      });
-      if (claimedAnchor === true) {
-        injectSteps.push({
-          systemMessage: {
-            systemMessage: KOREAN_THINKING_ANCHOR_MESSAGE,
-          },
-        });
-      }
-    }
-
-    const hamCheck = opensTurn ? safeDetectHam(rawPrompt, options?.detectHamTrigger) : null;
-    const hamModeCheck = hamCheck && hamCheck.mode !== "none" ? resolveHamMode(dataDir, governanceConfig) : "off";
-    const hamActive =
-      hamCheck?.mode === "explicit"
-        ? hamModeCheck !== "off"
-        : hamCheck?.mode === "natural" && hamModeCheck === "auto";
-    const effectiveTokens = sessionState?.effectiveContextTokens ?? totalContextTokens;
-    const dynamicTokens = sessionState?.dynamicContextTokens ?? 0;
-    const needsAutonomousOffload =
-      effectiveTokens >= hardLimit ||
-      dynamicTokens >= dynamicLimit ||
-      sessionState?.homeostasisStatus === "early_warning_csd" ||
-      sessionState?.homeostasisStatus === "distill_required" ||
-      sessionState?.languageCanary?.status === "handoff_required";
-
-    if (
-      opensTurn &&
-      !hamActive &&
-      resolveAutonomyMode(dataDir, governanceConfig) === "smart" &&
-      needsAutonomousOffload &&
-      shouldAutoOffloadTurn(rawPrompt)
-    ) {
-      const claimedOffload = claimAutonomyTurnFlag({
-        conversationId: effectiveCid,
-        flagName: "proactiveOffloadTurns",
-        turnKey,
-        dataDir,
-      });
-      if (claimedOffload === true) {
-        const gitRoot = cwd ? resolveGitRootFast(cwd) : "";
-        const ckpt = cwd ? readAutoCheckpoint({ cwd, gitRoot, dataDir }) : null;
-        const checkpointSummary = formatAutoCheckpointSummary(ckpt);
-        audit({
-          event: "autonomy_event",
-          eventType: "autonomy_event",
-          kind: "proactive_offload",
-          effectiveContextTokens: effectiveTokens,
-          dynamicContextTokens: dynamicTokens,
-          hasAutoCheckpoint: Boolean(ckpt),
-        });
-        injectSteps.push({
-          systemMessage: {
-            systemMessage: buildProactiveOffloadSystemMessage({ checkpointSummary }),
-          },
+  const parts = [];
+  if (cfg.language === "ko") parts.push(ANCHOR_KO_THINKING);
+  // P2-6: 트랜스크립트 최신 유효 토큰을 세션 캐시보다 우선 적용하고 /compact 감지 시 즉시 리셋
+  let state = input.conversationId ? readSessionState(input.conversationId, dataDir) : null;
+  if (input.transcriptPath && input.conversationId) {
+    const latest = readLatestTranscriptContext(input.transcriptPath);
+    if (latest) {
+      if (latest.compacted) {
+        state = resetSessionContextAfterCompact(input.conversationId, latest.effectiveContextTokens, dataDir);
+      } else if (latest.usage) {
+        state = updateSessionPollutionState(input.conversationId, latest.usage, {
+          dataDir, config: cfg, firstContextTokens: latest.firstContextTokens, stepIndex: latest.latestStepIndex,
         });
       }
     }
   }
-
-  if (resolveAutonomyMode(dataDir, governanceConfig) !== "smart") {
-    return finish();
+  // 선제 오프로딩 판정 + P2-7 실제 디스크 자동 체크포인트 선저장
+  const warnLimit = Math.floor(cfg.contextHardLimit * (cfg.contextWarnRatio ?? 0.7));
+  const eff = Number(state?.effectiveContextTokens ?? 0);
+  const dyn = Number(state?.dynamicContextTokens ?? 0);
+  const highContext = Boolean(state?.pollutionAlert) || eff >= warnLimit || dyn >= Math.floor(cfg.contextDynamicLimit * 0.8);
+  if (cfg.proactiveOffload && highContext && shouldAutoOffloadTurn(prompt)) {
+    const git = readGitLedger(input.cwd);
+    let ckpt = null;
+    if (cfg.autoCheckpoint) {
+      const ledger = input.transcriptPath ? readTurnLedger(input.transcriptPath, input.cwd) : null;
+      ckpt = saveAutoCheckpoint({
+        cwd: input.cwd, gitRoot: git.gitRoot, gitLedger: git, ledger, sessionState: state,
+        objective: prompt, conversationId: input.conversationId, dataDir,
+      });
+    }
+    if (!ckpt) ckpt = readAutoCheckpoint({ cwd: input.cwd, gitRoot: git.gitRoot, dataDir });
+    const branchInfo = git.branch ? `브랜치 ${git.branch}@${git.head || "-"}` : "";
+    const tokInfo = eff > 0 ? `유효 ${Math.round(eff / 1000)}k` : "";
+    const summary = [branchInfo, tokInfo].filter(Boolean).join(", ");
+    parts.push(buildProactiveOffloadMessage(summary, Boolean(ckpt)));
   }
-
-  const evaluation = opensTurn ? shouldAutoChallengePrompt(rawPrompt) : { matched: false };
-  if (!evaluation.matched) {
-    return finish();
+  if (HIGH_RISK_PREFLIGHT_RE.test(prompt)) {
+    parts.push(`${MARKERS.SUBAGENT_PREFLIGHT} 고위험 설계·안전장치 변경 요청입니다. 코드 수정 전에 \`invoke_subagent\`로 \`hstack-challenger\` 적대적 설계 검토를 먼저 수행하세요.`);
   }
-
-  if (sessionRole !== "main") {
-    return finish();
+  if (detectHamTrigger(prompt)) {
+    parts.push(`${MARKERS.HAM_ACTIVE} ham-mode 자율 실행이 요청되었습니다. 먼저 \`mcp_hstack_gate_ham_plan\`으로 계획을 수립하고 오라클 검증을 고정하세요.`);
   }
-
-  const claimed = claimAutonomyTurnFlag({
-    conversationId: effectiveCid,
-    flagName: "promptRouteTurns",
-    turnKey,
-    dataDir,
-  });
-  if (claimed !== true) {
-    return finish();
-  }
-
-  audit({ event: "autonomy_event", eventType: "autonomy_event", kind: "prompt_route", signals: evaluation.signals });
-
-  injectSteps.push({
-    systemMessage: {
-      systemMessage: PROMPT_ROUTE_SYSTEM_MESSAGE,
-    },
-  });
-
-  return finish();
+  const combined = parts.join("\n");
+  return input.host === HOSTS.CLAUDE ? claudeContext("UserPromptSubmit", combined) : agyContext(combined);
 }
-
-if (isDirectExecution(import.meta.url)) {
-  runHookCli(handlePreInvocation);
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  runHookCli((raw) => handlePreInvocation(raw));
 }

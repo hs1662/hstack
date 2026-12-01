@@ -1,114 +1,59 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
-import { EXEC_TOOL_NAMES } from "../governance/constants.mjs";
-import { readFactLedgerAndSteps } from "../governance/fact-ledger.mjs";
-import { recordShellExecEnd, recordShellExecStart, resolveEffectiveConversationKey } from "../governance/handoff-store.mjs";
-import { isDirectExecution, parseHookPayload, resolvePluginDataDir, runHookCli, withTranscriptHost } from "../hook-io.mjs";
-import { formatHookResponse, normalizeHookEvent, resolveHostPaths } from "../host/host-adapter.mjs";
-import { claudeDeny } from "../host/hook-response.mjs";
-import { checkRealtimeThrashing, handlePostInvocation } from "../post-invocation.mjs";
-import { recordHamOracleEnd, recordShellTreeEnd } from "../post-tool-use.mjs";
-import { handlePreToolGate } from "../pre-tool-gate.mjs";
+// 계층 3 훅: Claude Code 6대 이벤트 통합 어댑터 (SessionStart/UserPromptSubmit/PreToolUse/PostToolUse/PostToolUseFailure/Stop)
+import { fileURLToPath } from "node:url";
+import { defaultDataDir, runHookCli } from "../core/io.mjs";
+import { claudeContext, claudeDeny, HOSTS, normalizeHookInput } from "../host/host.mjs";
+import { ANCHOR_KO_THINKING, UI_LABEL_TOOL_NAMES } from "../governance/constants.mjs";
+import { loadProjectConfig } from "../governance/fact-ledger.mjs";
 import { handlePreInvocation } from "../prompt-router.mjs";
+import { handlePreToolUse } from "../pre-tool-use.mjs";
+import { handlePreToolGate } from "../pre-tool-gate.mjs";
+import { handlePostToolUse } from "../post-tool-use.mjs";
 import { handleStop } from "../stop.mjs";
-import { PRE_TOOL_USE_UI_TOOLS, decidePreToolUseAction } from "../transcript.mjs";
-
-function evaluate(event) {
-  const text = JSON.stringify(event);
-  switch (event.hookEventName) {
-    case "SessionStart": {
-      const rules = readFileSync(join(resolveHostPaths(event.host).pluginRoot, "rules", "AGENTS.md"), "utf8");
-      return { injectSteps: [{ systemMessage: { systemMessage: rules } }] };
+const CLAUDE_EVENTS = new Set(["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "Stop"]);
+export function handleClaude(arg1, arg2, opts = {}) {
+  // handleClaude(eventName, rawInput) 과 handleClaude(rawInput, eventName) 양방향 호출 시그니처 모두 지원
+  let eventArg, rawInput;
+  if (typeof arg1 === "string" && CLAUDE_EVENTS.has(arg1)) {
+    eventArg = arg1; rawInput = arg2;
+  } else {
+    rawInput = arg1; eventArg = typeof arg2 === "string" ? arg2 : "";
+  }
+  const input = normalizeHookInput(rawInput, HOSTS.CLAUDE);
+  const event = String(eventArg || input.eventName || "").trim();
+  const dataDir = opts.dataDir ?? defaultDataDir();
+  const hookOpts = { host: HOSTS.CLAUDE, dataDir };
+  if (event === "SessionStart") {
+    const cfg = loadProjectConfig(input.cwd);
+    return cfg.language === "ko" ? claudeContext("SessionStart", ANCHOR_KO_THINKING) : {};
+  }
+  if (event === "UserPromptSubmit") {
+    return handlePreInvocation(rawInput, hookOpts);
+  }
+  if (event === "PreToolUse") {
+    if (UI_LABEL_TOOL_NAMES.has(input.toolName) || UI_LABEL_TOOL_NAMES.has(input.rawToolName)) {
+      return handlePreToolUse(rawInput, hookOpts);
     }
-    case "PreInvocation": return handlePreInvocation(text);
-    case "PreToolUse": {
-      if (!event.toolCall) return {};
-      if (!PRE_TOOL_USE_UI_TOOLS.has(event.toolCall.name)) {
-        let started = false;
-        const startExec = (res) => {
-          if (started || res.decision === "deny" || !EXEC_TOOL_NAMES.has(event.toolCall.name) || !event.cwd) return;
-          started = true;
-          recordShellExecStart({
-            conversationId: resolveEffectiveConversationKey(event.conversationId ?? "", event.cwd),
-            cwd: event.cwd,
-            toolCall: event.toolCall,
-            rawToolName: event.raw?.tool_name ?? "",
-            dataDir: resolvePluginDataDir(),
-          });
-        };
-        const res = handlePreToolGate(text, { beforeShellTree: startExec });
-        startExec(res);
-        return res;
-      }
-      const { ledger, steps } = readFactLedgerAndSteps(event.transcriptPath, event.cwd);
-      const decision = decidePreToolUseAction(event.toolCall, steps, { transcriptAvailable: ledger.transcriptAvailable });
-      return { decision: decision.action, reason: decision.message };
-    }
-    case "PostToolUse":
-    case "PostToolUseFailure": {
-      if (event.toolCall && EXEC_TOOL_NAMES.has(event.toolCall.name) && event.cwd) {
-        const dataDir = resolvePluginDataDir();
-        // Exec bookkeeping runs before the tree measurements, so a slow measurement cannot time the hook out ahead of it.
-        recordShellExecEnd({
-          conversationId: resolveEffectiveConversationKey(event.conversationId ?? "", event.cwd),
-          cwd: event.cwd,
-          dataDir,
-        });
-        const response = event.raw.tool_response;
-        // Ctrl+B fires PostToolUse while the command still runs, so neither its result nor the tree at this moment is final.
-        const backgrounded = Boolean(response?.backgroundTaskId || response?.backgroundedByUser);
-        const failed =
-          event.hookEventName === "PostToolUseFailure" ||
-          response?.interrupted === true ||
-          (Number.isInteger(response?.exitCode) && response.exitCode !== 0);
-        // Claude reports a failed shell call as PostToolUseFailure; an interrupted call is not a pass either.
-        recordHamOracleEnd({
-          conversationId: event.conversationId ?? "", cwd: event.cwd, toolUseId: event.raw.tool_use_id ?? "",
-          ok: !failed && !backgrounded,
-          dataDir,
-        });
-        recordShellTreeEnd({ conversationId: event.conversationId ?? "", cwd: event.cwd, toolUseId: event.raw.tool_use_id ?? "",
-          unmeasurable: backgrounded, dataDir });
-        if (failed && !backgrounded && event.transcriptPath) {
-          const command = typeof event.toolCall.args?.CommandLine === "string"
-            ? event.toolCall.args.CommandLine
-            : typeof event.toolCall.args?.command === "string"
-              ? event.toolCall.args.command
-              : "";
-          const advisory = checkRealtimeThrashing({
-            conversationId: event.conversationId ?? "",
-            cwd: event.cwd,
-            transcriptPath: event.transcriptPath,
-            dataDir,
-            toolUseId: event.raw.tool_use_id ?? "",
-            failedCommand: command,
-            failedExecution: true,
-          });
-          if (advisory) {
-            return { injectSteps: [{ systemMessage: { systemMessage: advisory } }] };
-          }
-        }
+    return handlePreToolGate(rawInput, hookOpts);
+  }
+  if (event === "PostToolUse" || event === "PostToolUseFailure") {
+    return handlePostToolUse({ ...input.raw, hook_event_name: event }, hookOpts);
+  }
+  if (event === "Stop") {
+    return handleStop(rawInput, hookOpts);
+  }
+  return {};
+}
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  const eventArg = process.argv[2] ?? "";
+  const isPreTool = eventArg === "PreToolUse";
+  runHookCli((raw) => {
+    try {
+      return handleClaude(eventArg, raw);
+    } catch (err) {
+      if (isPreTool) {
+        return claudeDeny(`[hstack:훅오류차단] Claude PreToolUse 훅 처리 중 오류가 발생해 도구 실행을 차단했습니다: ${String(err?.message ?? err).slice(0, 140)}`);
       }
       return {};
     }
-    case "Stop":
-      if (event.continuationActive) return {};
-      return { ...handleStop(text), ...handlePostInvocation(JSON.stringify({ ...event, hookEventName: "PostInvocation" })) };
-    default: return {};
-  }
-}
-
-export function handleClaude(stdin, expectedEvent) {
-  const raw = parseHookPayload(stdin);
-  // A tool call whose payload cannot be read is refused; every other event stays fail-open.
-  if (!raw && expectedEvent === "PreToolUse") return claudeDeny("도구 호출 입력을 읽지 못했습니다.");
-  if (expectedEvent && expectedEvent !== raw?.hook_event_name) return {};
-  const event = normalizeHookEvent("claude-code", raw);
-  return event ? withTranscriptHost(event.host, () => formatHookResponse(event, evaluate(event))) : {};
-}
-
-if (isDirectExecution(import.meta.url)) {
-  const expected = process.argv[2];
-  runHookCli(stdin => handleClaude(stdin, expected), expected === "PreToolUse"
-    ? claudeDeny("도구 호출을 확인하는 중 오류가 발생했습니다.") : {});
+  }, { failClosedDeny: isPreTool, host: HOSTS.CLAUDE });
 }
