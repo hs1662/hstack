@@ -209,3 +209,40 @@ test("독립 감사 보안 회귀 5종: 체인 셸 우회·Claude MCP 스푸핑�
     assert.equal(run(["inject-repair", "--run", "r1", "--json", JSON.stringify({ task: { id: "__proto__" } })]).exitCode, EXIT.DATA);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("FIFO 매칭 경계 회귀: 시스템 GENERIC 제외, 스텝 초기화, toolName 일치, 서브에이전트 해제", () => {
+  const repo = makeGitRepo("fifo-edge");
+  try {
+    const tp = join(repo, "fifo.jsonl");
+    const rows = [
+      { step_index: 0, type: "USER_INPUT", content: "작업" },
+      // 1. 시스템 GENERIC(SYSTEM / SYSTEM_SDK)은 TOOL_RESULT로 소비되지 않고 무시됨 + 새 PLANNER_RESPONSE 진입 시 직전 미완료 호출 초기화
+      { step_index: 1, type: "PLANNER_RESPONSE", content: "이전 스텝", tool_calls: [{ id: "old1", name: "run_command", args: { CommandLine: "node --test" } }] },
+      { step_index: 2, type: "GENERIC", source: "SYSTEM", status: "DONE", content: "시스템 알림" },
+      { step_index: 3, type: "GENERIC", source: "SYSTEM_SDK", status: "DONE", content: "SDK 알림" },
+      // old1의 결과 없이 다음 PLANNER_RESPONSE 진입 -> pendingCalls 초기화로 verify_completion 매칭 오염 차단
+      { step_index: 4, type: "PLANNER_RESPONSE", content: "검증", tool_calls: [{ id: "v1", name: "mcp_hstack_gate_verify_completion", args: {} }] },
+      { step_index: 5, type: "GENERIC", status: "DONE", content: "[완료 검증 통과]" },
+      // 2. ev.toolName이 주어지면 FIFO 선두가 아니라 이름이 일치하는 항목만 소비, 없으면 meta = null
+      { step_index: 6, type: "PLANNER_RESPONSE", content: "병렬", tool_calls: [
+        { id: "r1", name: "read_file", args: { Path: "src/app.mjs" } },
+        { id: "c1", name: "run_command", args: { CommandLine: "node --test" } },
+      ] },
+      { step_index: 7, type: "GENERIC", toolName: "run_command", status: "DONE", content: "ok" },
+      { step_index: 8, type: "GENERIC", toolName: "unknown_tool", status: "DONE", content: "ignored" },
+      // 3. FIFO 매칭(tool_call_id 없음) 시에도 activeSubagentCallIds가 해제되어 hasActiveSubagent === false
+      { step_index: 9, type: "PLANNER_RESPONSE", content: "위임", tool_calls: [{ id: "sub1", name: "invoke_subagent", args: { TypeName: "hstack-worker", Prompt: "[hstack:격리작업]" } }] },
+      { step_index: 10, type: "GENERIC", status: "DONE", content: "완료" },
+    ];
+    writeFileSync(tp, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+    const ledger = readTurnLedger(tp, repo);
+    assert.equal(ledger.lastGatePassed, true);
+    assert.equal(ledger.lastGateStepIndex, 5);
+    assert.equal(ledger.verificationCommands.length, 1);
+    assert.equal(ledger.verificationCommands[0].stepIndex, 7);
+    assert.equal(ledger.turnWorkerDispatched, true);
+    assert.equal(ledger.turnWorkerCompleted, true);
+    assert.equal(ledger.hasActiveSubagent, false);
+    assert.equal(ledger.activeSubagentCallIds.size, 0);
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});

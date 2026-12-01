@@ -148,6 +148,7 @@ function parseAgyTranscript(transcriptPath) {
         name: normalizeToolName(row.name ?? row.toolName ?? ""), args: row.args ?? row.arguments ?? row.input ?? {},
       });
     } else if (type === "TOOL_RESULT" || type === "GENERIC") {
+      if (type === "GENERIC" && (row.source === "SYSTEM" || row.source === "SYSTEM_SDK")) continue;
       events.push({
         type: "TOOL_RESULT", stepIndex, toolUseId: row.toolUseId ?? row.tool_use_id ?? row.tool_call_id ?? "",
         toolName: normalizeToolName(row.toolName ?? row.name ?? ""),
@@ -289,7 +290,10 @@ export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
           base.latestUncachedInputTokens = unc;
         }
       }
-      for (const tc of ev.toolCalls ?? []) recordToolCall(tc, ev.stepIndex);
+      if ((ev.toolCalls?.length ?? 0) > 0) {
+        pendingCalls = [];
+        for (const tc of ev.toolCalls) recordToolCall(tc, ev.stepIndex);
+      }
       continue;
     }
     if (ev.type === "TOOL_CALL") {
@@ -302,7 +306,12 @@ export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
         const idx = pendingCalls.indexOf(meta);
         if (idx >= 0) pendingCalls.splice(idx, 1);
       } else if (!ev.toolUseId && pendingCalls.length > 0) {
-        meta = pendingCalls.shift();
+        if (ev.toolName) {
+          const idx = pendingCalls.findIndex((c) => c.name === ev.toolName);
+          meta = idx >= 0 ? pendingCalls.splice(idx, 1)[0] : null;
+        } else {
+          meta = pendingCalls.shift();
+        }
       }
       const toolName = normalizeToolName(ev.toolName || meta?.name || "");
       const failed = ev.status === "ERROR" || Boolean(ev.error);
@@ -331,7 +340,8 @@ export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
           base.gateDenialCount++;
         }
       } else if (SUBAGENT_TOOL_NAMES.has(toolName)) {
-        if (ev.toolUseId) base.activeSubagentCallIds.delete(ev.toolUseId);
+        const resolvedId = ev.toolUseId || meta?.id;
+        if (resolvedId) base.activeSubagentCallIds.delete(resolvedId);
         const subType = findSubagentType(meta?.args);
         const subPrompt = findSubagentPrompt(meta?.args);
         if (out.includes(MARKERS.AUDIT_VERDICT_PASS)) base.auditVerdict = "pass";
