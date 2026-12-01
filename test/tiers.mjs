@@ -17,6 +17,7 @@ export const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 export const FAST_FORBIDDEN = ["spawnSync", "SIGKILL", "withCpuLock", "timeUnderCpuLock", "runHookSubprocess"];
 
 export const FAST = [
+  "autonomous-context-control.test.mjs",
   "canary-hook.test.mjs",
   "claude-post-tool-thrashing.test.mjs",
   "claude-transcript.test.mjs",
