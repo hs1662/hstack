@@ -170,6 +170,8 @@ test("독립 감사 보안 회귀 5종: 체인 셸 우회·Claude MCP 스푸핑�
   assert.equal(parseQuark({ goal: "x", units: [{ id: "u1", writeScope: ["src/a.mjs"], readScope: ["../secret"] }] }).code, "ERR_HAM_PATH_ESCAPE");
   assert.equal(parseQuark({ goal: "x", units: [{ id: "u1", writeScope: ["./src/a.mjs"] }, { id: "u2", writeScope: ["src/a.mjs"] }] }).code, "ERR_HAM_SCOPE_OVERLAP");
   assert.equal(parseQuark({ goal: "x", units: [{ id: "u1", writeScope: ["src"] }, { id: "u2", writeScope: ["src/a.mjs"] }] }).code, "ERR_HAM_SCOPE_OVERLAP");
+  assert.equal(parseQuark({ goal: "x", units: [{ id: "u1", writeScope: ["src/"] }, { id: "u2", writeScope: ["src/a.mjs"] }] }).code, "ERR_HAM_SCOPE_OVERLAP");
+  assert.equal(parseQuark({ goal: "x", units: [{ id: "u1", writeScope: ["."] }, { id: "u2", writeScope: ["src/a.mjs"] }] }).code, "ERR_HAM_SCOPE_OVERLAP");
   // 4. R5: 일반 실패 명령만 있고 통과 검증이 없으면 허위 pass 반려
   const fakePass = decideVerificationGate({
     claim: { modified_files: ["src/a.mjs"], inspected_files: ["src/a.mjs"], verification_runs: [{ command: "node --test", outcome: "pass" }], unverified_scope: [], self_assessment: "수정 후 통과 확인." },

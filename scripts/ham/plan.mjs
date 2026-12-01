@@ -33,7 +33,10 @@ export function parseQuark(quark) {
     if (!UNIT_ID_RE.test(id) || isReservedName(id)) return err("ERR_HAM_UNIT_ID", `잘못된 단위 ID: ${id}`);
     if (seenIds.has(id)) return err("ERR_HAM_DUPLICATE_UNIT", `중복 단위 ID: ${id}`);
     seenIds.add(id);
-    const normScopes = (arr) => (Array.isArray(arr) ? arr.filter((p) => typeof p === "string" && p.trim()).map((p) => posix.normalize(p.replace(/\\/g, "/")).replace(/^\.\//, "")) : []);
+    const normScopes = (arr) => (Array.isArray(arr) ? arr.filter((p) => typeof p === "string" && p.trim()).map((p) => {
+      const n = posix.normalize(p.replace(/\\/g, "/")).replace(/^\.\//, "").replace(/\/+$/, "");
+      return n || ".";
+    }) : []);
     const hasEscape = (arr) => arr.some((p) => !p || p.startsWith("/") || p === ".." || p.startsWith("../") || p.includes("\0"));
     const writeScope = normScopes(u.writeScope);
     const readScope = normScopes(u.readScope);
@@ -79,7 +82,7 @@ export function parseQuark(quark) {
     seen.add(a);
     return byId.get(a).dependsOn.some((d) => canReach(d, b, seen));
   };
-  const scopesOverlap = (a, b) => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+  const scopesOverlap = (a, b) => a === "." || b === "." || a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
   for (let i = 0; i < units.length; i++) {
     for (let j = i + 1; j < units.length; j++) {
       if (canReach(units[i].id, units[j].id) || canReach(units[j].id, units[i].id)) continue;
