@@ -109,7 +109,8 @@ export function runDoctor(opts = {}) {
   const dataMode = statSync(dataDir).mode & 0o002;
   add("D8_data_dir_safe", dataMode === 0, dataDir);
   const probeAgy = handlePreInvocation({ prompt: "[hstack:doctor-probe]", cwd: root }, { dataDir });
-  add("D9_router_probe", String(probeAgy?.additionalContext ?? "").includes("[hstack:doctor-ok]"), "PreInvocation probe");
+  const probeMsg = probeAgy?.injectSteps?.[0]?.systemMessage?.systemMessage ?? "";
+  add("D9_router_probe", probeMsg.includes("[hstack:doctor-ok]"), "PreInvocation probe");
   const mcp = createMcpServerHandler({ cwd: root, dataDir });
   const toolsList = mcp.handleMessage({ jsonrpc: "2.0", id: 1, method: "tools/list" });
   const toolNames = (toolsList?.result?.tools ?? []).map((t) => t.name);

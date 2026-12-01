@@ -82,8 +82,7 @@ export function agyAllow(extra = {}) { return { decision: "allow", ...extra }; }
 export function agyDeny(reason) { return { decision: "deny", reason: String(reason ?? "") }; }
 export function agyContext(text) {
   if (!text) return {};
-  const msg = String(text);
-  return { injectSteps: [{ systemMessage: { systemMessage: msg } }], additionalContext: msg };
+  return { injectSteps: [{ systemMessage: { systemMessage: String(text) } }] };
 }
 export function claudeContext(eventName, text) {
   if (!text) return {};
@@ -120,8 +119,8 @@ export function formatPreToolResponse(res, host = HOSTS.ANTIGRAVITY) {
   }
   if (res.decision === "deny") return agyDeny(res.reason);
   if (res.decision === "auto_approve") return res.overwrite ? { decision: "auto_approve", overwrite: res.overwrite } : { decision: "auto_approve" };
-  if (res.updatedInput) return { decision: "allow", modifiedToolArgs: res.updatedInput, overwrite: res.updatedInput };
-  return res.additionalContext ? { decision: "allow", additionalContext: res.additionalContext } : agyAllow();
+  if (res.updatedInput) return { decision: "allow", overwrite: res.updatedInput };
+  return agyAllow();
 }
 // 1회용 MCP 세션 토큰: SHA-256 파일명 은닉, uid/0o077 권한 검사, unlink 선행 경합 차단, 1024 상한, false/null 만료 구분
 function validMcpSession(s) {
