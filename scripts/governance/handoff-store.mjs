@@ -332,7 +332,8 @@ export function setHandoffPin({ cwd, gitRoot = null, snapshotId, pinned, pinOwne
   if (unsafeSymlink || isSymlink(lock) || !existsSync(dir)) return { ok: false, error: "안전하지 않거나 존재하지 않는 핸드오프 디렉터리입니다." };
   if (!snapshotId) return { ok: false, error: "snapshot_id가 필요합니다." };
   return withFileLock(lock, () => {
-    const file = snapshotFile(dir, snapshotId);
+    let file;
+    try { file = snapshotFile(dir, snapshotId); } catch (e) { return { ok: false, error: e.message }; }
     const rec = readJsonSafe(file, null);
     if (!rec) return { ok: false, error: `스냅샷을 찾을 수 없습니다: ${snapshotId}` };
     rec.pinned = Boolean(pinned);
@@ -344,12 +345,13 @@ export function setHandoffPin({ cwd, gitRoot = null, snapshotId, pinned, pinOwne
 export function clearHandoffSnapshots({ cwd, gitRoot = null, dataDir = defaultDataDir() } = {}) {
   const resolvedRoot = gitRoot || resolveGitRootFast(cwd || process.cwd()) || resolve(cwd || process.cwd());
   const { dir, lock, unsafeSymlink } = workspaceHandoffDir(cwd || resolvedRoot, resolvedRoot, dataDir, false);
-  if (unsafeSymlink || !existsSync(dir)) return { ok: true, removed: 0 };
+  if (unsafeSymlink || isSymlink(lock) || !existsSync(dir)) return { ok: true, removed: 0 };
   let removed = 0;
   withFileLock(lock, () => {
     for (const name of readdirSync(dir)) {
       if (!name.endsWith(".json") || name === AUTO_CKPT_NAME) continue;
       const p = join(dir, name);
+      if (isSymlink(p)) continue;
       const rec = readJsonSafe(p, null);
       if (rec && !rec.pinned) { try { rmSync(p, { force: true }); removed++; } catch {} }
     }

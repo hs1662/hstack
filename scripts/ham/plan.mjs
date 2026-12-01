@@ -79,10 +79,11 @@ export function parseQuark(quark) {
     seen.add(a);
     return byId.get(a).dependsOn.some((d) => canReach(d, b, seen));
   };
+  const scopesOverlap = (a, b) => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
   for (let i = 0; i < units.length; i++) {
     for (let j = i + 1; j < units.length; j++) {
       if (canReach(units[i].id, units[j].id) || canReach(units[j].id, units[i].id)) continue;
-      const overlap = units[i].writeScope.filter((p) => units[j].writeScope.includes(p));
+      const overlap = units[i].writeScope.filter((p) => units[j].writeScope.some((q) => scopesOverlap(p, q)));
       if (overlap.length > 0) {
         return err("ERR_HAM_SCOPE_OVERLAP", `병렬 단위 '${units[i].id}'·'${units[j].id}'의 writeScope 충돌: ${overlap.join(", ")}`);
       }

@@ -154,7 +154,8 @@ export function executeGraphCommand(argv = [], opts = {}) {
         const taskId = String(flags.task || pos[1] || "");
         const t = run.tasks[taskId];
         if (!t) return fail(EXIT.DATA, "ERR_TASK_NOT_FOUND", `작업을 찾을 수 없습니다: ${taskId}`);
-        if (t.lease?.token && (!flags.token || t.lease.token !== flags.token)) return fail(EXIT.CONFLICT, "ERR_LEASE_MISMATCH", "리스 토큰 불일치");
+        if (t.status !== "running") return fail(EXIT.CONFLICT, "ERR_NOT_RUNNING", `실행 중인 작업만 커밋할 수 있습니다: ${taskId}(${t.status})`);
+        if (!t.lease?.token || !flags.token || t.lease.token !== flags.token) return fail(EXIT.CONFLICT, "ERR_LEASE_MISMATCH", "리스 토큰 불일치");
         const payload = readPayload(flags) ?? {};
         const facts = Array.isArray(payload.facts) ? payload.facts.map((f) => ({ ...f, taskId, digest: factDigest({ ...f, taskId }) })) : [];
         t.status = "done"; t.lease = null; t.facts = facts; t.result = payload.result ?? { ok: true };
@@ -166,9 +167,13 @@ export function executeGraphCommand(argv = [], opts = {}) {
       if (cmd === "fail" || cmd === "cancel") {
         const taskId = String(flags.task || pos[1] || "");
         if (taskId && run.tasks[taskId]) {
-          run.tasks[taskId].status = cmd === "fail" ? "failed" : "cancelled";
-          run.tasks[taskId].lease = null;
-          run.tasks[taskId].error = String(flags.reason || cmd);
+          const t = run.tasks[taskId];
+          if (t.status === "running" && t.lease?.token && !flags.force && flags.token !== t.lease.token) {
+            return fail(EXIT.CONFLICT, "ERR_LEASE_MISMATCH", "실행 중인 작업의 리스 토큰이 일치하지 않습니다.");
+          }
+          t.status = cmd === "fail" ? "failed" : "cancelled";
+          t.lease = null;
+          t.error = String(flags.reason || cmd);
         } else if (cmd === "cancel") {
           run.status = "cancelled";
         }

@@ -16,7 +16,7 @@ import {
 } from "../host/host.mjs";
 const VERIFY_CMD_RE = /\b(node\s+--test|npm\s+(?:run\s+)?(?:test|lint|check|typecheck|build)|pnpm\s+(?:run\s+)?(?:test|lint|check|typecheck|build)|yarn\s+(?:test|lint|check|typecheck|build)|pytest|vitest|jest|mocha|cargo\s+(?:test|check|clippy|build)|go\s+(?:test|vet|build)|tsc\b|eslint\b|ruff\b|mypy\b|flake8\b|phpunit|rspec|gradle\s+test|mvn\s+test|make\s+(?:test|check)|tiers\.mjs)\b/i;
 const STRICT_READONLY_SHELL_RE = /^\s*(?:git\s+(?:status|diff|log|show|branch|rev-parse|ls-files|remote|tag|describe|blame|grep|shortlog)\b|ls\b|cat\b|head\b|tail\b|wc\b|stat\b|file\b|pwd\b|which\b|env\b|printenv\b|id\b|whoami\b|uname\b|rg\b|grep\b|find\b|du\b|df\b|ps\b|ss\b|systemctl\s+(?:status|is-active|list-units|list-unit-files)\b|journalctl\b|node\s+-v\b|node\s+--version\b)/i;
-const SHELL_WRITE_HAZARD_RE = /(?:>>?|\btee\b|\bsed\s+-i|\bperl\s+-[a-z]*i|\brm\b|\bmv\b|\bcp\b|\bchmod\b|\bchown\b|\bmkdir\b|\btouch\b|\bln\b|\bdd\b|\binstall\b|\btruncate\b|\bgit\s+(?:add|commit|push|checkout|switch|reset|clean|rm|mv|apply|merge|rebase|cherry-pick|stash)\b|\bpython3?\s+-c\b|\bnode\s+-e\b|<<['"]?\w)/i;
+const SHELL_WRITE_HAZARD_RE = /(?:[\r\n]|\$\(|`|[()]|>>?|\btee\b|\bsed\s+-i|\bperl\s+-[a-z]*i|\brm\b|\bmv\b|\bcp\b|\bchmod\b|\bchown\b|\bmkdir\b|\btouch\b|\bln\b|\bdd\b|\binstall\b|\btruncate\b|\bfind\b[^|;&]*-(?:exec|execdir|delete|ok)\b|\b(?:curl|wget|eval)\b|\bgit\s+(?:add|commit|push|checkout|switch|reset|clean|rm|mv|apply|merge|rebase|cherry-pick|stash)\b|\bpython3?\s+-c\b|\bnode\s+-e\b|<<['"]?\w)/i;
 const SHELL_CHAIN_RE = /&&|\|\||;|\|/;
 export function classifyCommand(cmd) {
   if (typeof cmd !== "string" || !cmd.trim()) return "other";
