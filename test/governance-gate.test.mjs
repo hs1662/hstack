@@ -5,7 +5,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
-import { withFileLock } from "../scripts/core/io.mjs";
+import { LOCK_TIMEOUT_MS, withFileLock } from "../scripts/core/io.mjs";
 import { sanitizePlainObject } from "../scripts/governance/constants.mjs";
 import { classifyCommand, isStrictlyReadOnlyShell, readGitLedger, readTurnLedger } from "../scripts/governance/fact-ledger.mjs";
 import { classifyRisk, decideVerificationGate, detectDestructiveEdit } from "../scripts/governance/decide-gate.mjs";
@@ -475,4 +475,8 @@ test("회귀(1C): shell-tree 제거 뒤에도 셸 도구 호출은 항상 allow 
     }, { dataDir: join(repo, ".data") });
     assert.equal(allowed.decision, "allow");
   } finally { rmSync(repo, { recursive: true, force: true }); }
+});
+
+test("회귀(응급②): 훅 타임아웃(5s) 충돌 방지를 위해 LOCK_TIMEOUT_MS가 1500ms 이하", () => {
+  assert.ok(LOCK_TIMEOUT_MS <= 1500, `LOCK_TIMEOUT_MS=${LOCK_TIMEOUT_MS} > 1500`);
 });
