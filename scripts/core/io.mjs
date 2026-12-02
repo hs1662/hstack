@@ -10,7 +10,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { DATA_DIR_ENV, RESERVED_KEYS } from "../governance/constants.mjs";
 export const MAX_JSON_BYTES = 256 * 1024;
 export const LOCK_RETRY_MS = 15;
-export const LOCK_TIMEOUT_MS = 5000;
+export const LOCK_TIMEOUT_MS = 1500;
 const DARWIN_STAMP_RE = /^(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) {0,1}\d{1,2} \d\d:\d\d:\d\d \d{4}$/;
 export function sha256(input) {
   return createHash("sha256").update(typeof input === "string" ? input : Buffer.from(input)).digest("hex");
