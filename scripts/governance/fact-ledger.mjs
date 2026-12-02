@@ -116,6 +116,8 @@ function unwrapArgs(args) {
   return out;
 }
 const AGY_SUBAGENT_MSG_RE = /\[Message\][^\n]*?\bsender=([A-Za-z0-9-]{8,80})\b[^\n]*?\bcontent=([\s\S]*)$/;
+const AGY_BG_TASK_ID_RE = /^Tool is running as a background task with task id:\s*([0-9a-f-]{36}\/task-\d+)\b/m;
+const AGY_BG_TASK_DONE_RE = /\[Message\][^\n]*?\bsender=([0-9a-f-]{36}\/task-\d+)\b[^\n]*?\bcontent=Task id "\1" (finished|was canceled) with result:\r?\n([\s\S]*)$/;
 const AGY_CREATED_CONVID_RE = /"conversationId"\s*:\s*"([^"]+)"/;
 const AGY_EXIT_CODE_RE = /^Command exited with code (-?\d+)\.$/m;
 export function parseAgyCommandExitCode(out) {
@@ -166,11 +168,22 @@ function parseAgyTranscript(transcriptPath) {
         name: normalizeToolName(row.name ?? row.toolName ?? ""), args: unwrapArgs(row.args ?? row.arguments ?? row.input ?? {}),
       });
     } else if (type === "SYSTEM_MESSAGE" && row.source === "SYSTEM") {
-      const m = AGY_SUBAGENT_MSG_RE.exec(String(row.content ?? ""));
-      if (m) {
-        const senderId = m[1];
-        const content = m[2].replace(/\s*<\/SYSTEM_MESSAGE>\s*$/, "");
-        events.push({ type: "SUBAGENT_MESSAGE", stepIndex, senderId, content });
+      const rawContent = String(row.content ?? "");
+      const bg = AGY_BG_TASK_DONE_RE.exec(rawContent);
+      if (bg) {
+        events.push({
+          type: "BG_TASK_RESULT", stepIndex, taskId: bg[1],
+          outcome: bg[2] === "finished" ? "finished" : "canceled",
+          content: bg[3].replace(/\s*<\/SYSTEM_MESSAGE>\s*$/, ""),
+        });
+      } else {
+        const m = AGY_SUBAGENT_MSG_RE.exec(rawContent);
+        if (m) {
+          events.push({
+            type: "SUBAGENT_MESSAGE", stepIndex, senderId: m[1],
+            content: m[2].replace(/\s*<\/SYSTEM_MESSAGE>\s*$/, ""),
+          });
+        }
       }
     } else if (type === "TOOL_RESULT" || type === "GENERIC") {
       if (type === "GENERIC" && (row.source === "SYSTEM" || row.source === "SYSTEM_SDK")) continue;
@@ -225,6 +238,7 @@ export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
   const gitRoot = resolveGitRootFast(cwd) || resolve(cwd);
   const callById = new Map();
   const subagentLaunches = new Map();
+  const bgTasks = new Map();
   let pendingCalls = [];
   let modified = new Set(), inspected = new Set();
   const resetTurn = (stepIndex, prompt) => {
@@ -297,6 +311,17 @@ export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
       if (isWorkerSubagent(subType)) base.turnWorkerDispatched = true;
     }
   };
+  const applyShellOutcome = (cmd, kind, outcome, stepIndex) => {
+    if (outcome === "pass") {
+      if (kind === "verification") {
+        base.verificationCommands.push({ command: cmd, stepIndex, outcome: "pass" });
+        base.lastVerifyStepIndex = stepIndex;
+      }
+    } else if (outcome === "fail") {
+      base.failedCommands.push({ command: cmd, stepIndex });
+      if (kind === "verification") base.turnVerifyFailures++;
+    }
+  };
   for (const ev of loaded.events) {
     if (ev.type === "COMPACT_BOUNDARY") {
       continue;
@@ -339,29 +364,21 @@ export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
       if (SHELL_TOOL_NAMES.has(toolName)) {
         const cmd = String(meta?.args?.CommandLine ?? meta?.args?.command ?? "");
         const kind = classifyCommand(cmd);
-        const applyShellOutcome = (outcome) => {
-          if (outcome === "pass") {
-            if (kind === "verification") {
-              base.verificationCommands.push({ command: cmd, stepIndex: ev.stepIndex, outcome: "pass" });
-              base.lastVerifyStepIndex = ev.stepIndex;
-            }
-          } else if (outcome === "fail") {
-            base.failedCommands.push({ command: cmd, stepIndex: ev.stepIndex });
-            if (kind === "verification") base.turnVerifyFailures++;
-          }
-        };
         if (loaded.host === "antigravity" && toolName === "run_command") {
-          if (ev.status === "RUNNING" || ev.status === "INVALID") {
+          if (ev.status === "RUNNING") {
+            const tm = AGY_BG_TASK_ID_RE.exec(out);
+            if (tm) bgTasks.set(tm[1], { cmd, kind, turnIndex: base.turnIndex });
+          } else if (ev.status === "INVALID") {
             // 미확정
           } else if (failed) {
-            applyShellOutcome("fail");
+            applyShellOutcome(cmd, kind, "fail", ev.stepIndex);
           } else if (ev.status === "DONE") {
             const exitCode = parseAgyCommandExitCode(out);
-            if (exitCode === 0) applyShellOutcome("pass");
-            else if (exitCode !== null) applyShellOutcome("fail");
+            if (exitCode === 0) applyShellOutcome(cmd, kind, "pass", ev.stepIndex);
+            else if (exitCode !== null) applyShellOutcome(cmd, kind, "fail", ev.stepIndex);
           }
         } else {
-          applyShellOutcome(failed ? "fail" : "pass");
+          applyShellOutcome(cmd, kind, failed ? "fail" : "pass", ev.stepIndex);
         }
       } else if (VERIFICATION_TOOL_NAMES.has(toolName)) {
         base.lastGateStepIndex = ev.stepIndex;
@@ -383,6 +400,20 @@ export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
         }
       } else if (toolName === "ask_question" && !failed && out.trim()) {
         base.userVoteObserved = true;
+      }
+      continue;
+    }
+    if (ev.type === "BG_TASK_RESULT") {
+      const task = bgTasks.get(ev.taskId);
+      if (task && task.turnIndex === base.turnIndex) {
+        bgTasks.delete(ev.taskId);
+        if (ev.outcome === "canceled") {
+          applyShellOutcome(task.cmd, task.kind, "fail", ev.stepIndex);
+        } else {
+          const exitCode = parseAgyCommandExitCode(ev.content);
+          if (exitCode === 0) applyShellOutcome(task.cmd, task.kind, "pass", ev.stepIndex);
+          else if (exitCode !== null) applyShellOutcome(task.cmd, task.kind, "fail", ev.stepIndex);
+        }
       }
       continue;
     }
