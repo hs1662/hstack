@@ -2,7 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
-  copyFileSync, existsSync, lstatSync, mkdirSync, rmSync, unlinkSync, writeFileSync,
+  appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, rmSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import {
@@ -130,14 +130,37 @@ export function computeWorktreeFingerprint(cwd, dataDir = defaultDataDir(), opts
   }
 }
 
-export function ensureTurnBaseline(conversationId, cwd, dataDir = defaultDataDir()) {
+export function ensureTurnBaseline(conversationId, cwd, dataDir = defaultDataDir(), turnKey = null) {
   if (!conversationId || typeof conversationId !== "string") return false;
   try {
     const p = baselinePath(conversationId, dataDir);
     if (existsSync(p)) return false;
     mkdirSync(dirname(p), { recursive: true, mode: 0o700 });
     const tree = computeWorktreeFingerprint(cwd, dataDir);
-    writeFileSync(p, JSON.stringify({ tree: tree ?? null }) + "\n", { flag: "wx", mode: 0o600 });
+    writeFileSync(p, JSON.stringify({ tree: tree ?? null, turnKey: turnKey ?? null, blocks: 0 }) + "\n", { flag: "wx", mode: 0o600 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function replaceTurnBaseline(conversationId, cwd, dataDir = defaultDataDir(), opts = {}) {
+  if (!conversationId || typeof conversationId !== "string") return false;
+  const { turnKey = null, force = false } = opts;
+  try {
+    const cur = readTurnBaseline(conversationId, dataDir);
+    if (!force && cur.exists && cur.turnKey !== null && turnKey !== null && cur.turnKey === turnKey) {
+      return false;
+    }
+    const p = baselinePath(conversationId, dataDir);
+    if (!cur.exists) {
+      mkdirSync(dirname(p), { recursive: true, mode: 0o700 });
+      const tree = computeWorktreeFingerprint(cwd, dataDir);
+      writeFileSync(p, JSON.stringify({ tree: tree ?? null, turnKey: turnKey ?? null, blocks: 0 }) + "\n", { flag: "wx", mode: 0o600 });
+      return true;
+    }
+    const tree = computeWorktreeFingerprint(cwd, dataDir);
+    writeJsonAtomic(p, { tree: tree ?? null, turnKey: turnKey ?? null, blocks: 0 }, 0o600);
     return true;
   } catch {
     return false;
@@ -145,16 +168,51 @@ export function ensureTurnBaseline(conversationId, cwd, dataDir = defaultDataDir
 }
 
 export function readTurnBaseline(conversationId, dataDir = defaultDataDir()) {
-  if (!conversationId || typeof conversationId !== "string") return { exists: false, tree: null };
+  if (!conversationId || typeof conversationId !== "string") return { exists: false, tree: null, turnKey: null, blocks: 0 };
   const p = baselinePath(conversationId, dataDir);
-  if (!existsSync(p) || isSymlink(p)) return { exists: false, tree: null };
+  if (!existsSync(p) || isSymlink(p)) return { exists: false, tree: null, turnKey: null, blocks: 0 };
   const obj = readJsonSafe(p, null);
-  return { exists: true, tree: isValidTreeOid(obj?.tree) ? obj.tree : null };
+  const blocks = Number.isFinite(Number(obj?.blocks)) && Number(obj.blocks) >= 0 ? Number(obj.blocks) : 0;
+  return {
+    exists: true,
+    tree: isValidTreeOid(obj?.tree) ? obj.tree : null,
+    turnKey: obj?.turnKey ?? null,
+    blocks,
+  };
+}
+
+export function incrementTurnBaselineBlocks(conversationId, dataDir = defaultDataDir()) {
+  if (!conversationId || typeof conversationId !== "string") return 0;
+  const cur = readTurnBaseline(conversationId, dataDir);
+  if (!cur.exists) return 0;
+  const next = cur.blocks + 1;
+  try {
+    writeJsonAtomic(baselinePath(conversationId, dataDir), {
+      tree: cur.tree ?? null,
+      turnKey: cur.turnKey ?? null,
+      blocks: next,
+    }, 0o600);
+    return next;
+  } catch {
+    return cur.blocks;
+  }
 }
 
 export function clearTurnBaseline(conversationId, dataDir = defaultDataDir()) {
   if (!conversationId || typeof conversationId !== "string") return;
   try { unlinkSync(baselinePath(conversationId, dataDir)); } catch {}
+}
+
+export function recordStopDiagnostic(baselineKey, detail = {}, dataDir = defaultDataDir()) {
+  if (!baselineKey || typeof baselineKey !== "string") return;
+  try {
+    const dir = ensureDir(resolve(dataDir), 0o700);
+    appendFileSync(join(dir, "stop-diagnostics.jsonl"), JSON.stringify({
+      ts: new Date().toISOString(),
+      baselineKey,
+      ...detail,
+    }) + "\n", { mode: 0o600 });
+  } catch {}
 }
 
 export function writeTreeReceipt(cwd, dataDir = defaultDataDir(), diagnostic = {}) {

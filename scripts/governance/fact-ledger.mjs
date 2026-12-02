@@ -251,6 +251,15 @@ export function loadTranscriptEvents(transcriptPath) {
   }
   return readSingleTranscript(transcriptPath);
 }
+export function findLastUserInputStepIndex(transcriptPath) {
+  const loaded = loadTranscriptEvents(transcriptPath);
+  if (!loaded.available) return null;
+  let last = null;
+  for (const ev of loaded.events) {
+    if (ev.type === "USER_INPUT") last = ev.stepIndex;
+  }
+  return last;
+}
 function createEmptyLedger(cwd) {
   return {
     available: false, cwd, host: "unknown",

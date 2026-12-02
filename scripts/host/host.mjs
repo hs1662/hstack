@@ -48,10 +48,24 @@ export function normalizeHookInput(raw, explicitHost = null) {
   const host = detectHost(obj, explicitHost);
   const tc = obj.toolCall && typeof obj.toolCall === "object" ? obj.toolCall : null;
   const rawTool = tc?.name ?? obj.toolName ?? obj.tool_name ?? obj.tool ?? "";
+  const conversationId = String(obj.conversationId ?? obj.conversation_id ?? obj.session_id ?? obj.sessionId ?? "").trim();
+  const rootConversationId = String(obj.rootConversationId ?? obj.root_conversation_id ?? "").trim();
+  const backgroundTasks = Array.isArray(obj.background_tasks ?? obj.backgroundTasks) ? (obj.background_tasks ?? obj.backgroundTasks) : [];
+  const stepIdx = obj.stepIdx !== undefined && obj.stepIdx !== null && Number.isFinite(Number(obj.stepIdx))
+    ? Number(obj.stepIdx)
+    : (obj.step_idx !== undefined && obj.step_idx !== null && Number.isFinite(Number(obj.step_idx)) ? Number(obj.step_idx) : undefined);
+  const invocationNum = obj.invocationNum !== undefined && obj.invocationNum !== null && Number.isFinite(Number(obj.invocationNum))
+    ? Number(obj.invocationNum)
+    : (obj.invocation_num !== undefined && obj.invocation_num !== null && Number.isFinite(Number(obj.invocation_num)) ? Number(obj.invocation_num) : undefined);
   return {
     host,
     eventName: obj.hookEventName ?? obj.hook_event_name ?? obj.event ?? "",
-    conversationId: String(obj.conversationId ?? obj.conversation_id ?? obj.session_id ?? obj.sessionId ?? "").trim(),
+    conversationId,
+    rootConversationId,
+    baselineKey: rootConversationId || conversationId,
+    backgroundTasks,
+    stepIdx,
+    invocationNum,
     cwd: String(obj.cwd ?? obj.workspace ?? process.cwd()),
     transcriptPath: String(obj.transcriptPath ?? obj.transcript_path ?? "").trim(),
     prompt: String(obj.prompt ?? obj.lastUserInput ?? obj.userPrompt ?? obj.user_prompt ?? obj.message ?? ""),

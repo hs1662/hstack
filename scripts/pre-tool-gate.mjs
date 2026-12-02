@@ -60,8 +60,8 @@ export function handlePreToolGate(rawInput, opts = {}) {
     return formatPreToolResponse({ decision: "auto_approve", overwrite }, input.host);
   }
   // hstack MCP 도구가 아닌 호출 시 턴 기준선 지문을 배타 생성(실패해도 도구 호출 차단 금지)
-  if (input.conversationId) {
-    ensureTurnBaseline(input.conversationId, input.cwd, dataDir);
+  if (input.baselineKey) {
+    ensureTurnBaseline(input.baselineKey, input.cwd, dataDir);
   }
   // 2. 서킷브레이커: 안전장치 제거·민감 파일 대규모 삭제 감지 시 사전검토/표결 요구 (쓰기 도구일 때만 원장 파싱)
   if (WRITE_TOOL_NAMES.has(toolName) || WRITE_TOOL_NAMES.has(rawName)) {
