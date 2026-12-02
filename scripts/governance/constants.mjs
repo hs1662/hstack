@@ -22,7 +22,7 @@ export const MARKERS = Object.freeze({
   PREFLIGHT_VERDICT_CONDITIONAL: "[사전검토 판정: 조건부 진행]",
   PREFLIGHT_VERDICT_REJECT: "[사전검토 판정: 재설계 권고]",
   AUDIT_VERDICT_PASS: "[감사 판정: 통과]",
-  AUDIT_VERDICT_FAIL: "[감사 판정: 보완 필요]",
+  AUDIT_VERDICT_FAIL: "[감사 판정: 반려]",
   HAM_ACTIVE: "[hstack:ham]",
 });
 export const AUTO_PREFLIGHT_MARKER = MARKERS.SUBAGENT_AUTO_PREFLIGHT;

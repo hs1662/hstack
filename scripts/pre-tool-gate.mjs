@@ -142,7 +142,7 @@ export function handlePreToolGate(rawInput, opts = {}) {
     if (preflightVerdict === "reject" && !ledger?.userVoteObserved) {
       return formatPreToolResponse({
         decision: "deny",
-        reason: "[서킷브레이커 차단] 적대적 사전 검토관이 재설계 권고 판정을 내렸으므로 사용자 표결 없이 코드를 수정할 수 없습니다. 먼저 `ask_question`으로 사용자 승인을 받으세요.",
+        reason: "[서킷브레이커 차단] 적대적 사전 검토관이 재설계 권고 판정을 내렸으므로 사용자 표결 없이 코드를 수정할 수 없다. 먼저 `ask_question`으로 사용자 승인을 받는다.",
       }, input.host);
     }
     if (!hasApprovedPreflight) {
@@ -153,7 +153,7 @@ export function handlePreToolGate(rawInput, opts = {}) {
         if (det.detected && (isSensitivePath(e.path) || det.signals.includes("auth_check_removed") || det.signals.includes("test_skip_added"))) {
           return formatPreToolResponse({
             decision: "deny",
-            reason: `[서킷브레이커 자동 제동] ${e.path} 편집에서 안전장치 제거(${det.signals.join(", ")}) 징후가 감지되었습니다. 먼저 \`invoke_subagent\`로 \`hstack-challenger\` 적대적 사전검토를 받으세요.`,
+            reason: `[서킷브레이커 자동 제동] ${e.path} 편집에서 안전장치 제거(${det.signals.join(", ")}) 징후를 감지했다. 먼저 \`invoke_subagent\`로 \`hstack-challenger\` 사전 검토를 받는다. 진행 가능 또는 조건부 진행 판정 뒤에는 편집이 허용되고, 재설계 권고 판정이면 \`ask_question\` 표결 전까지 차단된다.`,
           }, input.host);
         }
       }

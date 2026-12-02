@@ -18,7 +18,7 @@ const SERVER_INFO = { name: "hstack-gate", version: "2.0.0" };
 const TOOLS = [
   {
     name: "verify_completion",
-    description: "수정한 파일, 읽은 파일, 실행한 검증 명령을 실제 작업 기록과 대조해 완료 보고 정확성을 확인합니다.",
+    description: "수정한 파일, 읽은 파일, 실행한 검증 명령을 실제 작업 기록과 대조해 완료 보고 정확성을 확인한다.",
     inputSchema: {
       type: "object",
       required: ["modified_files", "inspected_files", "verification_runs", "unverified_scope", "self_assessment"],
@@ -34,7 +34,7 @@ const TOOLS = [
   },
   {
     name: "manage_handoff",
-    description: "검증된 팩트와 남은 작업을 기계 증거와 결합해 저장·조회·불러오기·보존·정리합니다.",
+    description: "검증된 팩트와 남은 작업을 기계 증거와 결합해 저장·조회·불러오기·보존·정리한다.",
     inputSchema: {
       type: "object",
       required: ["action"],
@@ -51,7 +51,7 @@ const TOOLS = [
   },
   {
     name: "ham_plan",
-    description: "ham-mode 계획을 저장하고 오라클을 고정하거나 Tier 3 Run의 수리 여부를 판정합니다.",
+    description: "ham-mode 계획을 검증·저장하고 오라클 고정과 수렴 판정을 기록한다.",
     inputSchema: {
       type: "object",
       required: ["action"],
