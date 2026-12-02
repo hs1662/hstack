@@ -71,3 +71,18 @@ test("FAULT-3: PreToolUse 훅 프로세스가 비정상 입력에도 크래시 �
   assert.equal(res.status, 0);
   assert.doesNotThrow(() => JSON.parse(res.stdout || "{}"));
 });
+
+test("회귀(응급①): MCP 서버가 잘못된 인자 타입 예외에도 죽지 않고 오류 응답 후 다음 요청을 처리", () => {
+  const req1 = JSON.stringify({ jsonrpc: "2.0", id: 10, method: "tools/call", params: { name: "manage_handoff", arguments: { action: "save", verified_facts: 123 } } });
+  const req2 = JSON.stringify({ jsonrpc: "2.0", id: 11, method: "tools/list" });
+  const res = spawnSync(process.execPath, [join(REPO_ROOT, "scripts/mcp/server.mjs")], {
+    input: `${req1}\n${req2}\n`, encoding: "utf8",
+  });
+  assert.equal(res.status, 0, res.stderr);
+  const lines = res.stdout.trim().split(/\r?\n/).map((l) => JSON.parse(l));
+  assert.equal(lines.length, 2);
+  assert.equal(lines[0].id, 10);
+  assert.ok(lines[0].error || lines[0].result?.isError);
+  assert.equal(lines[1].id, 11);
+  assert.ok(Array.isArray(lines[1].result?.tools));
+});
