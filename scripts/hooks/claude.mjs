@@ -1,4 +1,4 @@
-// 계층 3 훅: Claude Code 6대 이벤트 통합 어댑터 (SessionStart/UserPromptSubmit/PreToolUse/PostToolUse/PostToolUseFailure/Stop)
+// 계층 3 훅: Claude Code 4대 이벤트 통합 어댑터 (SessionStart/UserPromptSubmit/PreToolUse/Stop)
 import { fileURLToPath } from "node:url";
 import { runHookCli } from "../core/io.mjs";
 import { claudeContext, claudeDeny, HOSTS, normalizeHookInput } from "../host/host.mjs";
@@ -7,9 +7,8 @@ import { loadProjectConfig } from "../governance/fact-ledger.mjs";
 import { handlePreInvocation } from "../prompt-router.mjs";
 import { handlePreToolUse } from "../pre-tool-use.mjs";
 import { handlePreToolGate } from "../pre-tool-gate.mjs";
-import { handlePostToolUse } from "../post-tool-use.mjs";
 import { handleStop } from "../stop.mjs";
-const CLAUDE_EVENTS = new Set(["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "Stop"]);
+const CLAUDE_EVENTS = new Set(["SessionStart", "UserPromptSubmit", "PreToolUse", "Stop"]);
 export function handleClaude(arg1, arg2, opts = {}) {
   // handleClaude(eventName, rawInput) 과 handleClaude(rawInput, eventName) 양방향 호출 시그니처 모두 지원
   let eventArg, rawInput;
@@ -33,9 +32,6 @@ export function handleClaude(arg1, arg2, opts = {}) {
       return handlePreToolUse(rawInput, hookOpts);
     }
     return handlePreToolGate(rawInput, hookOpts);
-  }
-  if (event === "PostToolUse" || event === "PostToolUseFailure") {
-    return handlePostToolUse({ ...input.raw, hook_event_name: event }, hookOpts);
   }
   if (event === "Stop") {
     return handleStop(rawInput, hookOpts);

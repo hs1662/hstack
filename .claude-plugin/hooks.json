@@ -12,18 +12,6 @@
         "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/hooks/claude.mjs\" PreToolUse", "timeout": 5 }]
       }
     ],
-    "PostToolUse": [
-      {
-        "matcher": "^(Bash|PowerShell)$",
-        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/hooks/claude.mjs\" PostToolUse", "timeout": 5 }]
-      }
-    ],
-    "PostToolUseFailure": [
-      {
-        "matcher": "^(Bash|PowerShell)$",
-        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/hooks/claude.mjs\" PostToolUseFailure", "timeout": 5 }]
-      }
-    ],
     "Stop": [
       { "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/hooks/claude.mjs\" Stop", "timeout": 5 }] }
     ]

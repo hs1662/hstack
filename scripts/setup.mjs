@@ -91,7 +91,7 @@ export function runDoctor(opts = {}) {
   add("D4_mcp_config", Boolean(mcpCfg), "mcp_config.json valid");
   const requiredScripts = [
     "scripts/prompt-router.mjs", "scripts/pre-tool-use.mjs", "scripts/pre-tool-gate.mjs",
-    "scripts/post-tool-use.mjs", "scripts/post-invocation.mjs", "scripts/stop.mjs",
+    "scripts/post-invocation.mjs", "scripts/stop.mjs",
     "scripts/hooks/claude.mjs", "scripts/mcp/server.mjs",
     "scripts/setup.mjs",
   ];
