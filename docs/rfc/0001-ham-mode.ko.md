@@ -1,5 +1,7 @@
 # RFC 0001: ham-mode
 
+> 상태: 역사 기록. 이 문서는 v1 시절 설계 기록이며 현행 v2.0 구현과 다르다. 현행 구성과 계약은 [README.ko.md](../../README.ko.md)를 따른다.
+
 - 상태: 초안 2판. 독립 검토 1회를 반영했다 (부록 B).
 - 기준: `hstack` v0.5.1, 브랜치 `fix/audit-findings`의 커밋 `45798bc`
 - 실측 환경: Claude Code 2.1.332, Antigravity CLI(`agy`) 1.5.20, Node v22.23.5, git 2.43.0

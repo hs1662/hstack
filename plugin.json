@@ -2,8 +2,8 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "hstack",
   "displayName": "hstack",
-  "version": "1.0.0",
-  "description": "Cybernetic proof kernel for Antigravity CLI and Claude Code: unified Unicode Korean-native guard, HLC incremental ledger, CoW/Landlock turn isolation, semantic scope & dominator circuit breaker, V8 coverage & micro-mutation oracle, Bayesian group-testing integrator, vector Lyapunov convergence, homeostasis/antigen/bandit self-regulation, and TLA+ formally verified state invariants.",
+  "version": "2.0.0",
+  "description": "Korean-native governance plugin for Antigravity CLI and Claude Code: evidence-grounded completion gate, independent audit and preflight review, autonomous context offload with auto-checkpoints, cross-host handoff, and ham-mode planning.",
   "logo": "assets/logo.svg",
   "author": {
     "name": "hs1662",

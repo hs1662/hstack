@@ -1,5 +1,7 @@
 # RFC 0002: hstack v1.0 사이버네틱 증명 커널 마스터 청사진
 
+> 상태: 역사 기록. 이 문서는 v1 시절 설계 기록이며 현행 v2.0 구현과 다르다. 현행 구성과 계약은 [README.ko.md](../../README.ko.md)를 따른다.
+
 - 상태: v1.0.0 정식 구현·TLA+ 형식 검증·이종 모델 감사·출하 준비 완료 (Phase 0~5 전 단계 완료)
 - 기준선: `hstack` v0.6.0 (`scripts/**/*.mjs` 총 26,666줄), 브랜치 `fix/audit-findings`
 - 실측 환경: Linux `6.8.0-151-generic` (x86_64), Node `v22.23.5`, `git`, `/usr/bin/bwrap`, `/usr/bin/unshare`, 커널 LSM `lockdown,capability,landlock,yama,apparmor`

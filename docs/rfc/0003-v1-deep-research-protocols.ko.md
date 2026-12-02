@@ -1,5 +1,7 @@
 # RFC 0003: hstack v1.0 최우선 5대 심층 연구 설계서 (DR-01 ~ DR-05)
 
+> 상태: 역사 기록. 이 문서는 v1 시절 설계 기록이며 현행 v2.0 구현과 다르다. 현행 구성과 계약은 [README.ko.md](../../README.ko.md)를 따른다.
+
 - 상태: 실행 가능한 연구·구현 명세서 (1차 프로토타입 실측 반영)
 - 상위 문서: [0002-v1-cybernetic-proof-kernel.ko.md](file:///root/work/hstack/docs/rfc/0002-v1-cybernetic-proof-kernel.ko.md)
 - 작성일: 2026-11-30
