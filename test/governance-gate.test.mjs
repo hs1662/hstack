@@ -6,7 +6,7 @@ import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { LOCK_TIMEOUT_MS, withFileLock } from "../scripts/core/io.mjs";
-import { sanitizePlainObject } from "../scripts/governance/constants.mjs";
+import { MARKERS, sanitizePlainObject } from "../scripts/governance/constants.mjs";
 import { classifyCommand, isStrictlyReadOnlyShell, loadTranscriptEvents, readGitLedger, readTurnLedger } from "../scripts/governance/fact-ledger.mjs";
 import { classifyRisk, decideVerificationGate, detectDestructiveEdit } from "../scripts/governance/decide-gate.mjs";
 import { computeWorktreeFingerprint, hasTreeReceipt } from "../scripts/governance/tree-receipt.mjs";
@@ -1133,4 +1133,76 @@ test("회귀(Wave3c-ReadonlyRaw): isStrictlyReadOnlyShell이 원문 안전한 �
   assert.equal(isStrictlyReadOnlyShell("git log 2>/dev/null"), true);
   assert.equal(isStrictlyReadOnlyShell("ls & rm x"), false);
   assert.equal(isStrictlyReadOnlyShell("cat a > b"), false);
+});
+
+test("보호(Wave3c-Verdict): Antigravity SUBAGENT_MESSAGE 경로에서 감사관·사전 검토관 판정 판독 유지", () => {
+  const repo = makeGitRepo("protect-verdict");
+  try {
+    const tpAud = join(repo, "aud.jsonl");
+    writeFileSync(tpAud, [
+      { step_index: 0, type: "USER_INPUT", content: "감사 요청" },
+      { step_index: 2, type: "PLANNER_RESPONSE", content: "감사 호출", tool_calls: [{ name: "invoke_subagent", args: { TypeName: "hstack-auditor", Role: "독립 코드 감사관", Prompt: "감사 요청" } }] },
+      {
+        step_index: 3, type: "GENERIC", source: "MODEL", status: "DONE",
+        content: 'Created At: 2026-12-02T17:50:37+09:00\nCompleted At: 2026-12-02T17:50:41+09:00\nCreated the following subagent:\n{\n  "conversationId": "aud-1111-2222-3333-444455556666",\n  "logAbsoluteUri": "file:///tmp/aud/transcript.jsonl"\n}\nThe subagent will send you a message when it has completed its task or requires guidance. There is no need to poll for its response.',
+      },
+      {
+        step_index: 7, type: "SYSTEM_MESSAGE", source: "SYSTEM", status: "DONE",
+        content: `The following is a <SYSTEM_MESSAGE> ...\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-02T08:51:08Z sender=aud-1111-2222-3333-444455556666 priority=MESSAGE_PRIORITY_HIGH content=검토 완료\n${MARKERS.AUDIT_VERDICT_PASS}\n</SYSTEM_MESSAGE>`,
+      },
+    ].map((r) => JSON.stringify(r)).join("\n") + "\n");
+    assert.equal(readTurnLedger(tpAud, repo).auditVerdict, "pass");
+
+    const tpChl = join(repo, "chl.jsonl");
+    writeFileSync(tpChl, [
+      { step_index: 0, type: "USER_INPUT", content: "사전 검토 요청" },
+      { step_index: 2, type: "PLANNER_RESPONSE", content: "사전 검토 호출", tool_calls: [{ name: "invoke_subagent", args: { TypeName: "hstack-challenger", Role: "적대적 설계 검토관", Prompt: "검토 요청" } }] },
+      {
+        step_index: 3, type: "GENERIC", source: "MODEL", status: "DONE",
+        content: 'Created At: 2026-12-02T17:50:37+09:00\nCompleted At: 2026-12-02T17:50:41+09:00\nCreated the following subagent:\n{\n  "conversationId": "chl-1111-2222-3333-444455556666",\n  "logAbsoluteUri": "file:///tmp/chl/transcript.jsonl"\n}\nThe subagent will send you a message when it has completed its task or requires guidance. There is no need to poll for its response.',
+      },
+      {
+        step_index: 7, type: "SYSTEM_MESSAGE", source: "SYSTEM", status: "DONE",
+        content: `The following is a <SYSTEM_MESSAGE> ...\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-02T08:51:08Z sender=chl-1111-2222-3333-444455556666 priority=MESSAGE_PRIORITY_HIGH content=반려 사유\n${MARKERS.PREFLIGHT_VERDICT_REJECT}\n</SYSTEM_MESSAGE>`,
+      },
+    ].map((r) => JSON.stringify(r)).join("\n") + "\n");
+    assert.equal(readTurnLedger(tpChl, repo).preflightVerdict, "reject");
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("보호(Wave3c-ClaudeWorker): Claude 동기 Agent 완료 및 task-notification 완료 시 turnWorkerCompleted 유지", () => {
+  const repo = makeGitRepo("protect-claude-worker");
+  try {
+    // 1. 동기 Agent tool_result 완료
+    const tpSync = join(repo, "cw-sync.jsonl");
+    writeFileSync(tpSync, [
+      { type: "user", sessionId: "cw-sync", message: { role: "user", content: "워커 위임" } },
+      { type: "assistant", sessionId: "cw-sync", uuid: "u-sync", message: { role: "assistant", content: [{ type: "tool_use", id: "ag-1", name: "Agent", input: { subagent_type: "hstack-worker", description: "워커", prompt: "src/calc.mjs 수정" } }] } },
+      { type: "user", sessionId: "cw-sync", sourceToolAssistantUUID: "u-sync", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "ag-1", content: "작업 완료" }] } },
+    ].map((r) => JSON.stringify(r)).join("\n") + "\n");
+    assert.equal(readTurnLedger(tpSync, repo).turnWorkerCompleted, true);
+
+    // 2. 비동기 Agent 시작 뒤 task-notification <status>completed</status> 완료
+    const tpAsync = join(repo, "cw-async.jsonl");
+    const asyncStart = [
+      { type: "user", sessionId: "cw-async", message: { role: "user", content: "비동기 워커 위임" } },
+      { type: "assistant", sessionId: "cw-async", uuid: "u-async", message: { role: "assistant", content: [{ type: "tool_use", id: "ag-2", name: "Agent", input: { subagent_type: "hstack-worker", description: "비동기 워커", prompt: "src/calc.mjs 수정" } }] } },
+      { type: "user", sessionId: "cw-async", sourceToolAssistantUUID: "u-async", toolUseResult: { agentId: "agent-task-99" }, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "ag-2", is_error: true, content: "running" }] } },
+    ];
+    writeFileSync(tpAsync, asyncStart.map((r) => JSON.stringify(r)).join("\n") + "\n");
+    assert.equal(readTurnLedger(tpAsync, repo).turnWorkerCompleted, false);
+
+    asyncStart.push({
+      type: "user",
+      sessionId: "cw-async",
+      origin: { kind: "task-notification", producer: "session-task", runId: "r-worker" },
+      message: { role: "user", content: "<task-notification>\n<task-id>agent-task-99</task-id>\n<status>completed</status>\n<result>작업 완료</result>\n</task-notification>" },
+    });
+    writeFileSync(tpAsync, asyncStart.map((r) => JSON.stringify(r)).join("\n") + "\n");
+    assert.equal(readTurnLedger(tpAsync, repo).turnWorkerCompleted, true);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
 });
