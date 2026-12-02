@@ -73,7 +73,7 @@ export function handlePreToolGate(rawInput, opts = {}) {
       : (input.stepIdx !== undefined ? String(input.stepIdx) : "");
     if (isVerifyCall && itemKey) {
       try {
-        const tree = computeWorktreeFingerprint(input.cwd, dataDir);
+        const tree = computeWorktreeFingerprint(input.cwd, dataDir, { ephemeral: true });
         recordVerifyTree(input.conversationId, itemKey, tree, dataDir);
       } catch {}
     }

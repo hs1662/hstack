@@ -2,7 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
-  appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, rmSync, unlinkSync, writeFileSync,
+  appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import {
@@ -49,8 +49,15 @@ function buildGitEnv(objectsPath, dataObjDir, tmpIndexPath = null) {
   return env;
 }
 
-function dataObjectsDir(dataDir) {
-  return ensureDir(join(resolve(dataDir), "git-objects"), 0o700);
+function dataObjectsDir(dataDir, scopeKey = null) {
+  const base = ensureDir(join(resolve(dataDir), "git-objects"), 0o700);
+  if (!scopeKey || typeof scopeKey !== "string") return base;
+  return ensureDir(join(base, sha256(scopeKey)), 0o700);
+}
+
+export function clearConversationObjects(baselineKey, dataDir = defaultDataDir()) {
+  if (!baselineKey || typeof baselineKey !== "string") return;
+  try { rmSync(join(resolve(dataDir), "git-objects", sha256(baselineKey)), { recursive: true, force: true }); } catch {}
 }
 
 function tmpIndexDir(dataDir) {
@@ -76,11 +83,19 @@ export function computeWorktreeFingerprint(cwd, dataDir = defaultDataDir(), opts
   if (!paths || remaining() <= 0) return null;
 
   let dataObjDir;
+  let ephemeralDir = null;
   let tmpIdx;
   try {
-    dataObjDir = dataObjectsDir(dataDir);
+    if (opts.ephemeral) {
+      const rootObj = dataObjectsDir(dataDir);
+      ephemeralDir = mkdtempSync(join(rootObj, "tmp-"));
+      dataObjDir = ephemeralDir;
+    } else {
+      dataObjDir = dataObjectsDir(dataDir, opts.scopeKey ?? null);
+    }
     tmpIdx = join(tmpIndexDir(dataDir), `idx-${process.pid}-${randomBytes(8).toString("hex")}`);
   } catch {
+    if (ephemeralDir) try { rmSync(ephemeralDir, { recursive: true, force: true }); } catch {}
     return null;
   }
 
@@ -127,6 +142,7 @@ export function computeWorktreeFingerprint(cwd, dataDir = defaultDataDir(), opts
   } finally {
     try { rmSync(tmpIdx, { force: true }); } catch {}
     try { rmSync(`${tmpIdx}.lock`, { force: true }); } catch {}
+    if (ephemeralDir) try { rmSync(ephemeralDir, { recursive: true, force: true }); } catch {}
   }
 }
 
@@ -136,7 +152,7 @@ export function ensureTurnBaseline(conversationId, cwd, dataDir = defaultDataDir
     const p = baselinePath(conversationId, dataDir);
     if (existsSync(p)) return false;
     mkdirSync(dirname(p), { recursive: true, mode: 0o700 });
-    const tree = computeWorktreeFingerprint(cwd, dataDir);
+    const tree = computeWorktreeFingerprint(cwd, dataDir, { scopeKey: conversationId });
     writeFileSync(p, JSON.stringify({ tree: tree ?? null, turnKey: turnKey ?? null, blocks: 0 }) + "\n", { flag: "wx", mode: 0o600 });
     return true;
   } catch {
@@ -155,11 +171,12 @@ export function replaceTurnBaseline(conversationId, cwd, dataDir = defaultDataDi
     const p = baselinePath(conversationId, dataDir);
     if (!cur.exists) {
       mkdirSync(dirname(p), { recursive: true, mode: 0o700 });
-      const tree = computeWorktreeFingerprint(cwd, dataDir);
+      const tree = computeWorktreeFingerprint(cwd, dataDir, { scopeKey: conversationId });
       writeFileSync(p, JSON.stringify({ tree: tree ?? null, turnKey: turnKey ?? null, blocks: 0 }) + "\n", { flag: "wx", mode: 0o600 });
       return true;
     }
-    const tree = computeWorktreeFingerprint(cwd, dataDir);
+    clearConversationObjects(conversationId, dataDir);
+    const tree = computeWorktreeFingerprint(cwd, dataDir, { scopeKey: conversationId });
     writeJsonAtomic(p, { tree: tree ?? null, turnKey: turnKey ?? null, blocks: 0 }, 0o600);
     return true;
   } catch {
@@ -201,6 +218,7 @@ export function incrementTurnBaselineBlocks(conversationId, dataDir = defaultDat
 export function clearTurnBaseline(conversationId, dataDir = defaultDataDir()) {
   if (!conversationId || typeof conversationId !== "string") return;
   try { unlinkSync(baselinePath(conversationId, dataDir)); } catch {}
+  clearConversationObjects(conversationId, dataDir);
 }
 
 export function recordStopDiagnostic(baselineKey, detail = {}, dataDir = defaultDataDir()) {
@@ -256,7 +274,7 @@ export function writeTreeReceiptForOid(treeOid, dataDir = defaultDataDir(), diag
 }
 
 export function writeTreeReceipt(cwd, dataDir = defaultDataDir(), diagnostic = {}) {
-  const tree = computeWorktreeFingerprint(cwd, dataDir);
+  const tree = computeWorktreeFingerprint(cwd, dataDir, { ephemeral: true });
   return writeTreeReceiptForOid(tree, dataDir, diagnostic);
 }
 
@@ -277,7 +295,7 @@ export function diffTreesChangedFiles(cwd, baseTree, curTree, dataDir = defaultD
   const paths = resolveGitPaths(cwd, budgetMs);
   if (!paths) return null;
   try {
-    const env = buildGitEnv(paths.objectsPath, dataObjectsDir(dataDir));
+    const env = buildGitEnv(paths.objectsPath, dataObjectsDir(dataDir, opts.scopeKey ?? null));
     const out = execFileSync(
       "git",
       ["diff-tree", "-r", "--name-only", "-z", baseTree, curTree],

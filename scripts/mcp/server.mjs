@@ -92,7 +92,7 @@ export function createMcpServerHandler(defaults = {}) {
           ? readVerifyTree(ctx.conversationId, verifyKey, ctx.dataDir)
           : { found: false, tree: null };
         if (rec.found && rec.tree !== null) {
-          const currentTree = computeWorktreeFingerprint(ctx.cwd, ctx.dataDir);
+          const currentTree = computeWorktreeFingerprint(ctx.cwd, ctx.dataDir, { ephemeral: true });
           if (currentTree && rec.tree === currentTree) {
             try {
               writeTreeReceiptForOid(currentTree, ctx.dataDir, { conversationId: ctx.conversationId, tier: decision.tier, host: ctx.host });

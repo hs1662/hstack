@@ -44,12 +44,12 @@ export function handleStop(rawInput, opts = {}) {
   if (!baseline.exists) return allow();
   // 5. 기준선 또는 현재 지문이 null이면 원장 판정
   if (!baseline.tree) return fallbackLedger();
-  const currentTree = computeWorktreeFingerprint(input.cwd, dataDir);
+  const currentTree = computeWorktreeFingerprint(input.cwd, dataDir, { scopeKey: key });
   if (!currentTree) return fallbackLedger();
   // 6. 트리가 기준선과 같거나 영수증/면제 경로이면 허용(비유휴이면 기준선 보존)
   if (currentTree === baseline.tree) return allow();
   if (hasTreeReceipt(currentTree, dataDir)) return allow();
-  const changed = diffTreesChangedFiles(input.cwd, baseline.tree, currentTree, dataDir);
+  const changed = diffTreesChangedFiles(input.cwd, baseline.tree, currentTree, dataDir, { scopeKey: key });
   if (Array.isArray(changed) && changed.length > 0 && changed.every((f) => isExemptDocOrAssetPath(f))) {
     return allow();
   }
