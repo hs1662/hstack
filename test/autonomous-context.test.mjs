@@ -311,5 +311,72 @@ test("직접 Handoff CLI 모드, 네임스페이스 슬래시 트리거, Claude 
 
     const translated = translateHostToolNames("`ask_question` `read_file` `edit_file` `write_file` `update_steps`", HOSTS.CLAUDE);
     assert.equal(translated, "`AskUserQuestion` `Read` `Edit` `Write` `TodoWrite`");
+
+    // (c) 알 수 없는 플래그 및 옵션 값 누락 시 비정상 종료
+    const badFlag = spawnSync(process.execPath, [serverPath, "--cli", "handoff", "list", "--unknown-flag"], { encoding: "utf8" });
+    assert.notEqual(badFlag.status, 0);
+    const missingVal = spawnSync(process.execPath, [serverPath, "--cli", "handoff", "list", "--cwd"], { encoding: "utf8" });
+    assert.notEqual(missingVal.status, 0);
   } finally { rmSync(repo, { recursive: true, force: true }); }
+});
+
+test("보안 경계 회귀: ~/.hstack 심링크 거부, 위조 commondir 무시, 커스텀 CLAUDE_PLUGIN_DATA 격리 유지", () => {
+  const repo = makeGitRepo("sec-boundary");
+  const fakeHome = mkdtempSync(join(tmpdir(), "hstack-sec-home-"));
+  const victim = mkdtempSync(join(tmpdir(), "hstack-sec-victim-"));
+  const customData = mkdtempSync(join(tmpdir(), "hstack-sec-custom-"));
+  const savedEnv = {
+    HOME: process.env.HOME, HSTACK_DATA_DIR: process.env.HSTACK_DATA_DIR, PLUGIN_DATA: process.env.PLUGIN_DATA,
+    CLAUDE_PLUGIN_DATA: process.env.CLAUDE_PLUGIN_DATA, AGY_PLUGIN_DATA: process.env.AGY_PLUGIN_DATA,
+  };
+  try {
+    delete process.env.HSTACK_DATA_DIR;
+    delete process.env.PLUGIN_DATA;
+    delete process.env.AGY_PLUGIN_DATA;
+    process.env.HOME = fakeHome;
+
+    // (a) ~/.hstack이 심링크일 때 saveHandoffSnapshot 및 manage_handoff(save) 모두 거부
+    symlinkSync(victim, join(fakeHome, ".hstack"));
+    process.env.CLAUDE_PLUGIN_DATA = join(fakeHome, ".claude", "plugins", "data", "hstack-default");
+    const savedSym = saveHandoffSnapshot({ cwd: repo, objective: "심링크 차단 검증" });
+    assert.equal(savedSym.ok, false);
+    const mcp = createMcpServerHandler({ cwd: repo });
+    const mcpRes = mcp.callTool("manage_handoff", { action: "save", objective: "MCP 심링크 차단" });
+    assert.equal(mcpRes.isError, true);
+    assert.deepEqual(readdirSync(victim), []);
+
+    // (d) /tmp/... 커스텀 CLAUDE_PLUGIN_DATA는 격리 경로 유지, 기본 ~/.claude/plugins/data/*는 ~/.hstack/handoffs 통합
+    rmSync(join(fakeHome, ".hstack"), { recursive: true, force: true });
+    process.env.CLAUDE_PLUGIN_DATA = customData;
+    const savedCustom = saveHandoffSnapshot({ cwd: repo, objective: "커스텀 격리 저장" });
+    assert.equal(savedCustom.ok, true);
+    const wk = computeWorkspaceKey(repo);
+    assert.ok(existsSync(join(customData, "handoffs", wk, `${savedCustom.snapshotId}.json`)));
+    assert.equal(existsSync(join(fakeHome, ".hstack", "handoffs", wk)), false);
+
+    process.env.CLAUDE_PLUGIN_DATA = join(fakeHome, ".claude", "plugins", "data", "hstack-claude");
+    const savedDefault = saveHandoffSnapshot({ cwd: repo, objective: "기본 경로 통합 저장" });
+    assert.equal(savedDefault.ok, true);
+    assert.ok(existsSync(join(fakeHome, ".hstack", "handoffs", wk, `${savedDefault.snapshotId}.json`)));
+
+    // (b) worktree 위조 commondir(../../../../etc) 무시되어 /etc 키로 변조되지 않음
+    const fakeWt = mkdtempSync(join(tmpdir(), "hstack-fake-wt-"));
+    try {
+      const fakeGd = join(fakeWt, "gitdir");
+      mkdirSync(fakeGd, { recursive: true });
+      writeFileSync(join(fakeWt, ".git"), `gitdir: ${fakeGd}\n`);
+      writeFileSync(join(fakeGd, "commondir"), "../../../../etc\n");
+      assert.notEqual(computeWorkspaceKey(fakeWt, fakeWt), computeWorkspaceKey("/etc", "/etc"));
+      assert.equal(computeWorkspaceKey(fakeWt, fakeWt), computeWorkspaceKey(fakeWt, null));
+    } finally { rmSync(fakeWt, { recursive: true, force: true }); }
+  } finally {
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(fakeHome, { recursive: true, force: true });
+    rmSync(victim, { recursive: true, force: true });
+    rmSync(customData, { recursive: true, force: true });
+  }
 });

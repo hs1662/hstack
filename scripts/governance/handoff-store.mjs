@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readdirSync, rmSync, unlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
-  computeWorkspaceKey, defaultDataDir, ensureDir, isSymlink, legacyHandoffSearchRoots,
+  computeWorkspaceKey, defaultDataDir, ensureDir, isIsolatedHandoffEnv, isSymlink, legacyHandoffSearchRoots,
   readJsonSafe, resolveGitRootFast, resolveSharedHandoffBaseDir, sha256, withFileLock, writeJsonAtomic,
 } from "../core/io.mjs";
 export { computeWorkspaceKey };
@@ -25,17 +25,16 @@ function safeSessionFile(conversationId, dataDir) {
 function workspaceHandoffDir(cwd, gitRoot, dataDir = null, create = true) {
   const wk = computeWorkspaceKey(cwd, gitRoot), handoffsRoot = resolveSharedHandoffBaseDir(dataDir);
   const base = dataDir ? resolve(dataDir) : join(handoffsRoot, ".."), dir = join(handoffsRoot, wk), lock = join(dir, "latest.json.lock");
-  if ((dataDir && isSymlink(base)) || isSymlink(handoffsRoot) || isSymlink(dir)) return { wk, dir, lock, unsafeSymlink: true };
+  if (isSymlink(base) || isSymlink(handoffsRoot) || isSymlink(dir)) return { wk, dir, lock, unsafeSymlink: true };
   if (create) {
-    ensureDir(handoffsRoot);
-    if (isSymlink(handoffsRoot)) return { wk, dir, lock, unsafeSymlink: true };
-    ensureDir(dir);
-    if (isSymlink(dir)) return { wk, dir, lock, unsafeSymlink: true };
+    ensureDir(base); if (isSymlink(base)) return { wk, dir, lock, unsafeSymlink: true };
+    ensureDir(handoffsRoot); if (isSymlink(handoffsRoot)) return { wk, dir, lock, unsafeSymlink: true };
+    ensureDir(dir); if (isSymlink(dir)) return { wk, dir, lock, unsafeSymlink: true };
   }
   return { wk, dir, lock, unsafeSymlink: false };
 }
 function candidateHandoffDirs(wk, primaryDir, dataDir = null) {
-  const roots = [join(primaryDir, ".."), ...(dataDir || process.env.HSTACK_DATA_DIR || process.env.PLUGIN_DATA ? [] : legacyHandoffSearchRoots())], out = [];
+  const roots = [join(primaryDir, ".."), ...(isIsolatedHandoffEnv(dataDir) ? [] : legacyHandoffSearchRoots())], out = [];
   for (const r of roots) {
     if (isSymlink(r)) continue;
     for (const key of [wk, wk.slice(0, 12)]) {

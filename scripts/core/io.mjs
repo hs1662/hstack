@@ -33,21 +33,25 @@ export function defaultDataDir(env = process.env) {
   const raw = env[DATA_DIR_ENV] || env.PLUGIN_DATA || env.CLAUDE_PLUGIN_DATA || env.AGY_PLUGIN_DATA;
   return raw?.trim() ? resolve(raw.trim()) : join(env.HOME?.trim() || homedir(), ".gemini", "antigravity-cli", "plugin-data", "hstack");
 }
-export function resolveSharedHandoffBaseDir(explicitDataDir = null, env = process.env) {
+function resolvePinnedHandoffRoot(explicitDataDir, env) {
   const pinned = explicitDataDir || env[DATA_DIR_ENV] || env.PLUGIN_DATA;
-  return pinned && String(pinned).trim() ? join(resolve(String(pinned).trim()), "handoffs") : join(env.HOME?.trim() || homedir(), ".hstack", "handoffs");
+  if (pinned && String(pinned).trim()) return resolve(String(pinned).trim());
+  const hostRaw = env.CLAUDE_PLUGIN_DATA || env.AGY_PLUGIN_DATA;
+  if (!hostRaw || !hostRaw.trim()) return null;
+  const resolved = resolve(hostRaw.trim()), home = resolve(env.HOME?.trim() || homedir());
+  const prefixes = [join(resolveClaudeConfigDir(env), "plugins", "data"), join(home, ".gemini", "antigravity-cli", "plugin-data")];
+  return prefixes.some((p) => resolved === p || resolved.startsWith(`${p}/`)) ? null : resolved;
+}
+export const isIsolatedHandoffEnv = (explicitDataDir = null, env = process.env) => Boolean(resolvePinnedHandoffRoot(explicitDataDir, env));
+export function resolveSharedHandoffBaseDir(explicitDataDir = null, env = process.env) {
+  const iso = resolvePinnedHandoffRoot(explicitDataDir, env);
+  return iso ? join(iso, "handoffs") : join(resolve(env.HOME?.trim() || homedir()), ".hstack", "handoffs");
 }
 export function legacyHandoffSearchRoots(env = process.env) {
   const home = env.HOME?.trim() || homedir(), canonical = resolveSharedHandoffBaseDir(null, env);
-  const cands = [join(home, ".gemini", "antigravity-cli", "plugin-data", "hstack", "handoffs")];
-  const claudeData = join(resolveClaudeConfigDir(env), "plugins", "data");
-  try {
-    if (existsSync(claudeData) && !isSymlink(claudeData)) for (const d of readdirSync(claudeData)) cands.push(join(claudeData, d, "handoffs"));
-  } catch {}
-  return [...new Set(cands.map((p) => resolve(p)))].filter((p) => {
-    if (p === canonical || isSymlink(p)) return false;
-    try { return lstatSync(p).isDirectory(); } catch { return false; }
-  });
+  const cands = [join(home, ".gemini", "antigravity-cli", "plugin-data", "hstack", "handoffs")], claudeData = join(resolveClaudeConfigDir(env), "plugins", "data");
+  try { if (existsSync(claudeData) && !isSymlink(claudeData)) for (const d of readdirSync(claudeData)) { const sub = join(claudeData, d); if (!isSymlink(sub)) cands.push(join(sub, "handoffs")); } } catch {}
+  return [...new Set(cands.map((p) => resolve(p)))].filter((p) => { if (p === canonical || isSymlink(p)) return false; try { return lstatSync(p).isDirectory(); } catch { return false; } });
 }
 export function resolveClaudeConfigDir(env = process.env) {
   return resolve(env.CLAUDE_CONFIG_DIR?.trim() || join(env.HOME?.trim() || homedir(), ".claude"));
@@ -255,14 +259,12 @@ export function resolveGitRootFast(startDir) {
 export function computeWorkspaceKey(cwd, gitRoot = null) {
   let root = gitRoot || resolveGitRootFast(cwd) || resolve(cwd || process.cwd());
   try {
-    const dotGit = join(root, ".git");
-    if (lstatSync(dotGit).isFile()) {
-      const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit, "utf8"));
-      if (m) {
-        const gd = resolve(root, m[1].trim()), cm = join(gd, "commondir");
-        const common = existsSync(cm) ? resolve(gd, readFileSync(cm, "utf8").trim()) : (/[\\/]worktrees[\\/][^\\/]+$/.test(gd) ? dirname(dirname(gd)) : "");
-        if (common) root = dirname(common);
-      }
+    const dotGit = join(root, ".git"), dgRaw = lstatSync(dotGit).isFile() ? openNoFollowRead(dotGit, 4096) : null;
+    const m = dgRaw ? /^gitdir:\s*(.+)$/m.exec(dgRaw) : null;
+    if (m) {
+      const gd = resolve(root, m[1].trim()), cm = join(gd, "commondir"), cmRaw = openNoFollowRead(cm, 4096);
+      const common = cmRaw && cmRaw.trim() ? resolve(gd, cmRaw.trim()) : (/[\\/]worktrees[\\/][^\\/]+$/.test(gd) ? dirname(dirname(gd)) : "");
+      if (common && existsSync(common) && !isSymlink(common) && existsSync(join(common, "HEAD")) && !isSymlink(join(common, "HEAD")) && lstatSync(dirname(common)).isDirectory()) root = dirname(common);
     }
   } catch {}
   try { root = realpathSync(root); } catch {}

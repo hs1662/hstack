@@ -101,21 +101,12 @@ export function createMcpServerHandler(defaults = {}) {
       const isPolluted = Boolean(sessionState?.pollutionAlert) || (ledger?.turnToolFailures ?? 0) >= 4;
       let hasCkpt = Boolean(readAutoCheckpoint({ cwd: ctx.cwd, gitRoot: gitLedger.gitRoot, dataDir: ctx.handoffDataDir }));
       if (isPolluted && cfg.autoCheckpoint) {
-        const saved = saveAutoCheckpoint({
-          cwd: ctx.cwd, gitRoot: gitLedger.gitRoot, gitLedger, ledger, sessionState,
-          conversationId: ctx.conversationId, host: ctx.host, dataDir: ctx.handoffDataDir,
-        });
+        const saved = saveAutoCheckpoint({ cwd: ctx.cwd, gitRoot: gitLedger.gitRoot, gitLedger, ledger, sessionState, conversationId: ctx.conversationId, host: ctx.host, dataDir: ctx.handoffDataDir });
         hasCkpt = hasCkpt || Boolean(saved);
       }
       const effectiveSession = isPolluted ? { ...(sessionState ?? {}), pollutionAlert: true } : sessionState;
-      const decision = decideVerificationGate({
-        claim: args, ledger, gitLedger, sessionState: effectiveSession, config: cfg, hasAutoCheckpoint: hasCkpt, testInfra,
-      });
-      return textResult(
-        `${decision.receiptText}\n${JSON.stringify({ passed: decision.passed, tier: decision.tier, violations: decision.violations, hasAutoCheckpoint: decision.hasAutoCheckpoint })}`,
-        !decision.passed,
-        ctx.host,
-      );
+      const decision = decideVerificationGate({ claim: args, ledger, gitLedger, sessionState: effectiveSession, config: cfg, hasAutoCheckpoint: hasCkpt, testInfra });
+      return textResult(`${decision.receiptText}\n${JSON.stringify({ passed: decision.passed, tier: decision.tier, violations: decision.violations, hasAutoCheckpoint: decision.hasAutoCheckpoint })}`, !decision.passed, ctx.host);
     }
     if (name === "manage_handoff") {
       const action = String(args.action ?? "");
@@ -125,10 +116,10 @@ export function createMcpServerHandler(defaults = {}) {
       if (action === "save") {
         const saved = saveHandoffSnapshot({
           cwd: ctx.cwd, gitRoot: gitLedger.gitRoot, gitLedger, ledger, sessionState,
-          objective: args.objective, verifiedFacts: args.verified_facts,
-          remainingTasks: args.remaining_tasks, failedApproaches: args.failed_approaches,
-          openRisks: args.open_risks, pinOwner: args.pin_owner, host: ctx.host, dataDir: ctx.handoffDataDir,
+          objective: args.objective, verifiedFacts: args.verified_facts, remainingTasks: args.remaining_tasks,
+          failedApproaches: args.failed_approaches, openRisks: args.open_risks, pinOwner: args.pin_owner, host: ctx.host, dataDir: ctx.handoffDataDir,
         });
+        if (!saved.ok) return textResult(`[핸드오프 저장 실패] ${saved.error}`, true, ctx.host);
         return textResult(`${saved.message}\n${JSON.stringify({ ok: true, snapshotId: saved.snapshotId })}`, false, ctx.host);
       }
       if (action === "load") {
@@ -151,10 +142,7 @@ export function createMcpServerHandler(defaults = {}) {
       return textResult(`지원하지 않는 manage_handoff action: ${action}`, true, ctx.host);
     }
     if (name === "ham_plan") {
-      const res = runHamPlan({
-        action: args.action, quark: args.quark, unit: args.unit, runId: args.run_id,
-        cwd: ctx.cwd, conversationId: ctx.conversationId, dataDir: ctx.dataDir,
-      });
+      const res = runHamPlan({ action: args.action, quark: args.quark, unit: args.unit, runId: args.run_id, cwd: ctx.cwd, conversationId: ctx.conversationId, dataDir: ctx.dataDir });
       return textResult(JSON.stringify(res, null, 2), !res.ok, ctx.host);
     }
     return textResult(`알 수 없는 도구: ${name}`, true, ctx.host);
@@ -163,18 +151,10 @@ export function createMcpServerHandler(defaults = {}) {
     if (!msg || typeof msg !== "object") return null;
     const { id, method, params } = msg;
     if (method === "notifications/initialized") return null;
-    if (method === "initialize") {
-      return { jsonrpc: "2.0", id, result: { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: SERVER_INFO } };
-    }
-    if (method === "tools/list") {
-      return { jsonrpc: "2.0", id, result: { tools: TOOLS } };
-    }
-    if (method === "tools/call") {
-      return { jsonrpc: "2.0", id, result: callTool(params?.name, params?.arguments ?? {}) };
-    }
-    return id !== undefined
-      ? { jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${method}` } }
-      : null;
+    if (method === "initialize") return { jsonrpc: "2.0", id, result: { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: SERVER_INFO } };
+    if (method === "tools/list") return { jsonrpc: "2.0", id, result: { tools: TOOLS } };
+    if (method === "tools/call") return { jsonrpc: "2.0", id, result: callTool(params?.name, params?.arguments ?? {}) };
+    return id !== undefined ? { jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${method}` } } : null;
   }
   const callable = (msg) => handleMessage(msg);
   callable.handleMessage = handleMessage;
@@ -185,17 +165,21 @@ export function createMcpServerHandler(defaults = {}) {
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   if (process.argv[2] === "--cli" && process.argv[3] === "handoff") {
     const argv = process.argv.slice(4), action = argv[0] ?? "";
+    const VALID = new Set(["save", "load", "list", "list_pinned", "pin", "unpin", "clear"]);
+    if (!VALID.has(action)) { process.stderr.write(`지원하지 않는 handoff action: ${action}\n`); process.exit(1); }
     const args = { action, verified_facts: [], remaining_tasks: [], failed_approaches: [], open_risks: [] };
     let cwd = process.cwd(), dataDir = undefined;
     for (let i = 1; i < argv.length; i++) {
       const k = argv[i], v = argv[i + 1];
-      if (v === undefined) break;
+      if (v === undefined) { process.stderr.write(`옵션 값이 누락되었습니다: ${k}\n`); process.exit(1); }
       if (k === "--cwd") { cwd = v; i++; } else if (k === "--data-dir") { dataDir = v; i++; }
       else if (k === "--id") { args.snapshot_id = v; i++; } else if (k === "--objective") { args.objective = v; i++; }
       else if (k === "--fact") { args.verified_facts.push(v); i++; } else if (k === "--task") { args.remaining_tasks.push(v); i++; }
       else if (k === "--failed") { args.failed_approaches.push(v); i++; } else if (k === "--risk") { args.open_risks.push(v); i++; }
       else if (k === "--pin-owner") { args.pin_owner = v; i++; }
+      else { process.stderr.write(`알 수 없는 옵션입니다: ${k}\n`); process.exit(1); }
     }
+    if (isSymlink(cwd) || (dataDir && isSymlink(dataDir))) { process.stderr.write("심볼릭 링크 경로는 허용되지 않습니다.\n"); process.exit(1); }
     const res = createMcpServerHandler({ cwd, host: process.env.HSTACK_HOST || HOSTS.ANTIGRAVITY, cliMode: true, ...(dataDir ? { dataDir } : {}) }).callTool("manage_handoff", args);
     process.stdout.write((res?.content?.[0]?.text ?? "") + "\n");
     process.exit(res?.isError ? 1 : 0);
