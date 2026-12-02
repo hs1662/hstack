@@ -369,7 +369,7 @@ test("Antigravity 비동기 서브에이전트 메시지와 이중 직렬화 인
     assert.equal(midLedger.turnWorkerDispatched, true);
     assert.equal(midLedger.turnWorkerCompleted, false);
 
-    // 격리 작업자 시나리오 (2단계: 비동기 완료 메시지 도착 후) + 교차 역할 위조 차단
+    // 격리 작업자 시나리오 (2단계: 비동기 send_message 도착 후에도 완료 미인정) + 교차 역할 위조 차단
     rows.push({
       step_index: 12,
       type: "SYSTEM_MESSAGE",
@@ -402,7 +402,7 @@ test("Antigravity 비동기 서브에이전트 메시지와 이중 직렬화 인
     );
     writeFileSync(tp, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
     const finalLedger = readTurnLedger(tp, repo);
-    assert.equal(finalLedger.turnWorkerCompleted, true);
+    assert.equal(finalLedger.turnWorkerCompleted, false);
     // worker가 보낸 [감사 판정: 반려]와 실패 생성 응답의 sender는 auditVerdict를 덮어쓰지 못함
     assert.equal(finalLedger.auditVerdict, "pass");
 
@@ -1202,6 +1202,56 @@ test("보호(Wave3c-ClaudeWorker): Claude 동기 Agent 완료 및 task-notificat
     });
     writeFileSync(tpAsync, asyncStart.map((r) => JSON.stringify(r)).join("\n") + "\n");
     assert.equal(readTurnLedger(tpAsync, repo).turnWorkerCompleted, true);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("회귀(Wave3c-WorkerMsg): Antigravity 워커 SUBAGENT_MESSAGE는 turnWorkerCompleted를 켜지 않고 R4를 유지한다", () => {
+  const repo = makeGitRepo("agy-worker-r4");
+  try {
+    writeFileSync(join(repo, "src/calc.mjs"), "export function add(a, b) {\n  // worker\n  return a + b;\n}\n");
+    const tp = join(repo, "a4b-synth.jsonl");
+    const rows = [
+      { step_index: 0, type: "USER_INPUT", content: "워커에 src/calc.mjs 수정 위임" },
+      {
+        step_index: 2, type: "PLANNER_RESPONSE", content: "워커 호출",
+        tool_calls: [{ name: "invoke_subagent", args: { TypeName: "hstack-worker", Role: "계산 함수 수정 작업자", Prompt: "src/calc.mjs 수정" } }],
+      },
+      {
+        step_index: 3, type: "GENERIC", source: "MODEL", status: "DONE",
+        content: 'Created At: 2026-12-02T17:50:37+09:00\nCompleted At: 2026-12-02T17:50:41+09:00\nCreated the following subagent:\n{\n  "conversationId": "wrk-1111-2222-3333-444455556666",\n  "logAbsoluteUri": "file:///tmp/wrk/transcript.jsonl"\n}\nThe subagent will send you a message when it has completed its task or requires guidance.',
+      },
+      {
+        step_index: 7, type: "SYSTEM_MESSAGE", source: "SYSTEM", status: "DONE",
+        content: "The following is a <SYSTEM_MESSAGE> ...\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-02T08:51:08Z sender=wrk-1111-2222-3333-444455556666 priority=MESSAGE_PRIORITY_HIGH content=src/calc.mjs의 add 함수 안에 // worker 주석 한 줄을 추가했습니다.\n</SYSTEM_MESSAGE>",
+      },
+    ];
+    writeFileSync(tp, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+    const ledger = readTurnLedger(tp, repo);
+    assert.equal(ledger.turnWorkerDispatched, true);
+    assert.equal(ledger.turnWorkerCompleted, false);
+
+    const gate = decideVerificationGate({
+      claim: {
+        modified_files: ["src/calc.mjs"],
+        inspected_files: [],
+        verification_runs: [{ command: "node --test", outcome: "pass" }],
+        unverified_scope: [],
+        self_assessment: "워커 보고 후 파일 열람 없이 마감 시도.",
+      },
+      ledger,
+      gitLedger: readGitLedger(repo),
+    });
+    assert.equal(gate.passed, false);
+    assert.ok(gate.violations.some((v) => v.rule === "R4"));
+
+    rows.push({
+      step_index: 10, type: "SYSTEM_MESSAGE", source: "SYSTEM", status: "DONE",
+      content: "The following is a <SYSTEM_MESSAGE> ...\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-02T07:27:48Z sender=system priority=MESSAGE_PRIORITY_HIGH content=Subagent wrk-1111-2222-3333-444455556666 has gone idle. 종료가 차단된 상태입니다.\n</SYSTEM_MESSAGE>",
+    });
+    writeFileSync(tp, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+    assert.equal(readTurnLedger(tp, repo).turnWorkerCompleted, false);
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }
