@@ -17,13 +17,16 @@ const VERIFY_CMD_RE = /\b(node\s+--test|npm\s+(?:run\s+)?(?:test|lint|check|type
 const STRICT_READONLY_SHELL_RE = /^\s*(?:git\s+(?:status|diff|log|show|branch|rev-parse|ls-files|remote|tag|describe|blame|grep|shortlog)\b|ls\b|cat\b|head\b|tail\b|wc\b|stat\b|file\b|pwd\b|which\b|env\b|printenv\b|id\b|whoami\b|uname\b|rg\b|grep\b|find\b|du\b|df\b|ps\b|ss\b|systemctl\s+(?:status|is-active|list-units|list-unit-files)\b|journalctl\b|node\s+-v\b|node\s+--version\b)/i;
 const SHELL_WRITE_HAZARD_RE = /(?:[\r\n]|\$\(|`|[()]|>>?|\btee\b|\bsed\s+-i|\bperl\s+-[a-z]*i|\brm\b|\bmv\b|\bcp\b|\bchmod\b|\bchown\b|\bmkdir\b|\btouch\b|\bln\b|\bdd\b|\binstall\b|\btruncate\b|\bfind\b[^|;&]*-(?:exec|execdir|delete|ok)\b|\b(?:curl|wget|eval)\b|\bgit\s+(?:add|commit|push|checkout|switch|reset|clean|rm|mv|apply|merge|rebase|cherry-pick|stash)\b|\bpython3?\s+-c\b|\bnode\s+-e\b|<<['"]?\w)/i;
 const SHELL_CHAIN_RE = /&&|\|\||;|\|/;
+const NON_AND_CHAIN_RE = /\|\||;|\|/;
+const SAFE_REDIRECT_RE = /(?:^|\s)(?:2>&1|1>&2|[12]?>\s*\/dev\/null)(?=$|\s|&&|\|\||;|\|)/g;
 export function classifyCommand(cmd) {
   if (typeof cmd !== "string" || !cmd.trim()) return "other";
   const s = cmd.trim();
-  const parts = s.split(SHELL_CHAIN_RE).map((p) => p.trim()).filter(Boolean);
+  const stripped = s.replace(SAFE_REDIRECT_RE, " ").trim();
+  const parts = stripped.split(SHELL_CHAIN_RE).map((p) => p.trim()).filter(Boolean);
   if (!parts.length) return "other";
   if (parts.some((p) => SHELL_WRITE_HAZARD_RE.test(p))) return "mutation";
-  if (parts.some((p) => VERIFY_CMD_RE.test(p)) && parts.every((p) => VERIFY_CMD_RE.test(p) || STRICT_READONLY_SHELL_RE.test(p))) {
+  if (!NON_AND_CHAIN_RE.test(stripped) && parts.some((p) => VERIFY_CMD_RE.test(p)) && parts.every((p) => VERIFY_CMD_RE.test(p) || STRICT_READONLY_SHELL_RE.test(p))) {
     return "verification";
   }
   if (isStrictlyReadOnlyShell(s)) return "readonly";

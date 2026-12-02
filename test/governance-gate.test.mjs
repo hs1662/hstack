@@ -904,8 +904,11 @@ test("회귀(Wave3-Classifier): 종료 코드 보존 리다이렉트·체인 연
   assert.equal(isStrictlyReadOnlyShell("npm test | cat"), false);
 
   const repo = makeGitRepo("classifier-msg");
+  const dataDir = mkdtempSync(join(tmpdir(), "hstack-t2-cls-"));
   try {
     const tp = join(repo, "t.jsonl");
+    handlePreToolGate({ conversationId: "cls-1", cwd: repo, transcriptPath: tp, toolCall: { name: "edit_file", args: { Path: "src/app.mjs" } } }, { dataDir });
+    writeFileSync(join(repo, "src/app.mjs"), "export const x = 2;\n");
     writeFileSync(tp, [
       { step_index: 0, type: "USER_INPUT", content: "수정" },
       { step_index: 1, type: "PLANNER_RESPONSE", content: "수정", tool_calls: [{ name: "edit_file", args: { Path: "src/app.mjs" } }] },
@@ -926,8 +929,11 @@ test("회귀(Wave3-Classifier): 종료 코드 보존 리다이렉트·체인 연
     assert.ok(r5);
     assert.match(r5.message, /검증 명령은 파이프·`;`·`\|\|` 없이 단독 또는 `&&`로만 실행하라\(예: `node --test`\)/);
 
-    const stopRes = handleStop({ cwd: repo, transcriptPath: tp, terminationReason: "NO_TOOL_CALL" });
+    const stopRes = handleStop({ conversationId: "cls-1", cwd: repo, transcriptPath: tp, terminationReason: "NO_TOOL_CALL" }, { dataDir });
     assert.equal(stopRes.decision, "block");
     assert.match(stopRes.reason, /검증 명령은 파이프·`;`·`\|\|` 없이 단독 또는 `&&`로만 실행하라\(예: `node --test`\)/);
-  } finally { rmSync(repo, { recursive: true, force: true }); }
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+    rmSync(repo, { recursive: true, force: true });
+  }
 });

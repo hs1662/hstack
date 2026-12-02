@@ -52,7 +52,7 @@ export function handleStop(rawInput, opts = {}) {
     return allow();
   }
   // 8. 그 외 미검증 작업 트리 변경 차단(기준선 유지)
-  return block("[완료 검증 누락] 작업 트리에 미검증 변경이 있으나 완료 검증 게이트(`mcp_hstack_gate_verify_completion`) 통과 영수증이 없습니다. 검증 명령을 실행하고 완료 검증 도구를 통과한 뒤 응답을 마무리하세요.");
+  return block("[완료 검증 누락] 작업 트리에 미검증 변경이 있으나 완료 검증 게이트(`mcp_hstack_gate_verify_completion`) 통과 영수증이 없습니다. 검증 명령은 파이프·`;`·`||` 없이 단독 또는 `&&`로만 실행하라(예: `node --test`). 검증 명령을 실행하고 완료 검증 도구를 통과한 뒤 응답을 마무리하세요.");
 }
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   runHookCli((raw) => handleStop(raw));

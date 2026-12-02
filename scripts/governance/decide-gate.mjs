@@ -109,7 +109,7 @@ export function decideVerificationGate({
       add("R5", "코드 수정 후 실행한 검증 명령(outcome: 'pass') 또는 구체적 해당 없음 사유가 필요합니다.");
     }
     if (ledger?.available && hasPassClaim && actualVerify.length === 0) {
-      add("R5", "보고된 검증 명령의 실제 통과 실행 기록이 현재 턴 트랜스크립트에서 확인되지 않았습니다.");
+      add("R5", "보고된 검증 명령의 실제 통과 실행 기록이 현재 턴 트랜스크립트에서 확인되지 않았습니다. 검증 명령은 파이프·`;`·`||` 없이 단독 또는 `&&`로만 실행하라(예: `node --test`).");
     }
   }
   // R6: 마지막 쓰기 이후에 검증을 다시 실행했는지 시간순 검증
