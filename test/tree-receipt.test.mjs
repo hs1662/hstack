@@ -417,3 +417,116 @@ test("회귀(Wave3-Baseline): 워커 경합·워커 Stop 격리·root 부재·�
 function readFileSyncCompat(p) {
   return JSON.stringify(readJsonSafe(p, null));
 }
+
+test("회귀(Wave3-TOCTOU): 검증 시점 트리와 현재 트리 불일치 시 R6 반려·영수증 미발급·Stop 차단", () => {
+  // 1. Antigravity: edit_file -> node --test 통과 -> sed -i(트리 변경) -> verify_completion R6 반려 + 영수증 0 + Stop block
+  {
+    const repo = makeGitRepo("toctou-agy");
+    const dataDir = mkdtempSync(join(tmpdir(), "hstack-t4-toctou-d-"));
+    const tpDir = mkdtempSync(join(tmpdir(), "hstack-t4-toctou-tp-"));
+    try {
+      const tp = join(tpDir, "t.jsonl");
+      const cid = "toctou-agy-1";
+      handlePreToolGate({ conversationId: cid, cwd: repo, transcriptPath: tp, stepIdx: 1, toolCall: { name: "edit_file", args: { Path: "src/app.mjs" } } }, { dataDir });
+      writeFileSync(join(repo, "src/app.mjs"), "export const x = 2;\n");
+      handlePreToolGate({ conversationId: cid, cwd: repo, transcriptPath: tp, stepIdx: 4, toolCall: { name: "run_command", args: { CommandLine: "node --test" } } }, { dataDir });
+      writeFileSync(join(repo, "src/app.mjs"), "export const x = 'UNVERIFIED';\n");
+      writeFileSync(tp, [
+        { step_index: 0, type: "USER_INPUT", content: "수정" },
+        { step_index: 1, type: "PLANNER_RESPONSE", content: "읽고 수정", tool_calls: [{ name: "read_file", args: { Path: "src/app.mjs" } }, { name: "edit_file", args: { Path: "src/app.mjs" } }] },
+        { step_index: 2, type: "GENERIC", status: "DONE", content: "ok" },
+        { step_index: 3, type: "PLANNER_RESPONSE", content: "테스트", tool_calls: [{ name: "run_command", args: { CommandLine: "node --test" } }] },
+        { step_index: 4, type: "GENERIC", status: "DONE", content: "Command exited with code 0.\n\nCommand output:\n# pass 1" },
+        { step_index: 5, type: "PLANNER_RESPONSE", content: "변조", tool_calls: [{ name: "run_command", args: { CommandLine: "sed -i s/2/UNVERIFIED/ src/app.mjs" } }] },
+        { step_index: 6, type: "GENERIC", status: "DONE", content: "Command exited with code 0." },
+      ].map((r) => JSON.stringify(r)).join("\n") + "\n");
+      const mcp = createMcpServerHandler({ cwd: repo, dataDir, conversationId: cid, transcriptPath: tp });
+      const res = mcp.callTool("verify_completion", {
+        modified_files: ["src/app.mjs"], inspected_files: ["src/app.mjs"],
+        verification_runs: [{ command: "node --test", outcome: "pass" }],
+        unverified_scope: [], self_assessment: "수정 및 node --test 통과.",
+      });
+      assert.equal(res.isError, true);
+      assert.match(res.content[0].text, /R6/);
+      assert.equal(countFiles(join(dataDir, "tree-receipts")), 0);
+      assert.equal(handleStop({ conversationId: cid, cwd: repo, transcriptPath: tp, terminationReason: "NO_TOOL_CALL" }, { dataDir }).decision, "block");
+    } finally {
+      rmSync(tpDir, { recursive: true, force: true });
+      rmSync(dataDir, { recursive: true, force: true });
+      rmSync(repo, { recursive: true, force: true });
+    }
+  }
+
+  // 2. Claude 백그라운드 Bash: 원래 tool_use_id 키로 검증 트리 조회, 테스트가 추적 파일을 바꾸면 R6 반려
+  {
+    const repo = makeGitRepo("toctou-claude");
+    const dataDir = mkdtempSync(join(tmpdir(), "hstack-t4-toctou-cd-"));
+    const tpDir = mkdtempSync(join(tmpdir(), "hstack-t4-toctou-ctp-"));
+    try {
+      const tp = join(tpDir, "c.jsonl");
+      const sid = "toctou-c1";
+      handlePreToolGate({ session_id: sid, cwd: repo, transcript_path: tp, hook_event_name: "PreToolUse", tool_name: "Edit", tool_use_id: "e1", tool_input: { file_path: "src/app.mjs" } }, { dataDir });
+      writeFileSync(join(repo, "src/app.mjs"), "export const x = 20;\n");
+      handlePreToolGate({ session_id: sid, cwd: repo, transcript_path: tp, hook_event_name: "PreToolUse", tool_name: "Bash", tool_use_id: "b1", tool_input: { command: "node --test", run_in_background: true } }, { dataDir });
+      // 테스트 자체가 추적 파일을 변조한 상황 (트랜스크립트에는 추가 Edit 없음)
+      writeFileSync(join(repo, "src/app.mjs"), "export const x = 999;\n");
+      writeFileSync(tp, [
+        { type: "user", sessionId: sid, message: { role: "user", content: "수정" } },
+        { type: "assistant", sessionId: sid, uuid: "a1", message: { role: "assistant", content: [
+          { type: "tool_use", id: "r1", name: "Read", input: { file_path: "src/app.mjs" } },
+          { type: "tool_use", id: "e1", name: "Edit", input: { file_path: "src/app.mjs" } },
+          { type: "tool_use", id: "b1", name: "Bash", input: { command: "node --test", run_in_background: true } },
+        ] } },
+        { type: "user", sessionId: sid, toolUseResult: {}, message: { role: "user", content: [
+          { type: "tool_result", tool_use_id: "r1", content: "ok" },
+          { type: "tool_result", tool_use_id: "e1", content: "ok" },
+          { type: "tool_result", tool_use_id: "b1", content: "Command running in background" },
+        ] } },
+        { type: "user", sessionId: sid, origin: { kind: "task-notification" }, message: { role: "user", content: "<task-notification>\n<tool-use-id>b1</tool-use-id>\n<status>completed</status>\n<summary>Background command \"node --test\" completed (exit code 0)</summary>\n</task-notification>" } },
+      ].map((r) => JSON.stringify(r)).join("\n") + "\n");
+      const gateHook = handlePreToolGate({ session_id: sid, cwd: repo, transcript_path: tp, hook_event_name: "PreToolUse", tool_name: "mcp__plugin_hstack_gate__verify_completion", tool_input: {} }, { dataDir });
+      const tok = gateHook.hookSpecificOutput.updatedInput._hstack_context_token;
+      const mcp = createMcpServerHandler({ host: "claude", dataDir });
+      const res = mcp.callTool("verify_completion", {
+        _hstack_context_token: tok,
+        modified_files: ["src/app.mjs"], inspected_files: ["src/app.mjs"],
+        verification_runs: [{ command: "node --test", outcome: "pass" }],
+        unverified_scope: [], self_assessment: "백그라운드 테스트 통과.",
+      });
+      assert.equal(res.isError, true);
+      assert.match(res.content[0].text, /R6/);
+      assert.match(res.content[0].text, /마지막 검증 뒤 작업 트리가 바뀌었다/);
+      assert.equal(countFiles(join(dataDir, "tree-receipts")), 0);
+      assert.equal(handleStop({ session_id: sid, cwd: repo, transcript_path: tp, hook_event_name: "Stop" }, { dataDir }).decision, "block");
+    } finally {
+      rmSync(tpDir, { recursive: true, force: true });
+      rmSync(dataDir, { recursive: true, force: true });
+      rmSync(repo, { recursive: true, force: true });
+    }
+  }
+
+  // 3. 사전 verify-trees 기록이 없으면 영수증을 발급하지 않는다
+  {
+    const repo = makeGitRepo("toctou-no-rec");
+    const dataDir = mkdtempSync(join(tmpdir(), "hstack-t4-toctou-nd-"));
+    const tpDir = mkdtempSync(join(tmpdir(), "hstack-t4-toctou-ntp-"));
+    try {
+      const tp = join(tpDir, "n.jsonl");
+      const cid = "toctou-norec";
+      handlePreToolGate({ conversationId: cid, cwd: repo, transcriptPath: tp, stepIdx: 1, toolCall: { name: "edit_file", args: { Path: "src/app.mjs" } } }, { dataDir });
+      writeFileSync(join(repo, "src/app.mjs"), "export const x = 33;\n");
+      writeAgyTurn(tp, [{ name: "read_file", args: { Path: "src/app.mjs" } }, { name: "edit_file", args: { Path: "src/app.mjs" } }], { verified: true });
+      const mcp = createMcpServerHandler({ cwd: repo, dataDir, conversationId: cid, transcriptPath: tp });
+      mcp.callTool("verify_completion", {
+        modified_files: ["src/app.mjs"], inspected_files: ["src/app.mjs"],
+        verification_runs: [{ command: "node --test", outcome: "pass" }],
+        unverified_scope: [], self_assessment: "완료.",
+      });
+      assert.equal(countFiles(join(dataDir, "tree-receipts")), 0);
+    } finally {
+      rmSync(tpDir, { recursive: true, force: true });
+      rmSync(dataDir, { recursive: true, force: true });
+      rmSync(repo, { recursive: true, force: true });
+    }
+  }
+});
