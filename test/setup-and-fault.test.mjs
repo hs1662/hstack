@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { runDoctor, runSetup, runUninstall } from "../scripts/setup.mjs";
@@ -42,6 +42,17 @@ if (!FAULT_ONLY) {
       assert.equal(unRes.removed, true);
       assert.equal(existsSync(setupRes.antigravityDir), false);
     } finally { rmSync(tmp, { recursive: true, force: true }); }
+  });
+
+  test("회귀(P4): 빈 PostToolUse 스크립트와 양 호스트 등록 및 참조가 제거됨", () => {
+    assert.equal(existsSync(join(REPO_ROOT, "scripts", "post-tool-use.mjs")), false);
+    const agyHooks = readJsonSafe(join(REPO_ROOT, "hooks.json"), {});
+    assert.equal(agyHooks?.["hstack-guard"]?.PostToolUse, undefined);
+    const claudeHooks = readJsonSafe(join(REPO_ROOT, ".claude-plugin", "hooks.json"), {});
+    assert.equal(claudeHooks?.hooks?.PostToolUse, undefined);
+    assert.equal(claudeHooks?.hooks?.PostToolUseFailure, undefined);
+    const claudeAdapter = readFileSync(join(REPO_ROOT, "scripts", "hooks", "claude.mjs"), "utf8");
+    assert.doesNotMatch(claudeAdapter, /post-tool-use/);
   });
 }
 
