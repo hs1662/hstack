@@ -722,3 +722,46 @@ test("회귀(응급⑦): Antigravity Stop 4필드 정규화 및 terminationReaso
     assert.equal(normal.decision, "block");
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });
+
+test("회귀(P1): fast_run_checks 동일 라벨 중복 표지 중 비-PASS가 하나라도 있으면 실패로 기록", () => {
+  const repo = makeGitRepo("p1-marker-collision");
+  try {
+    const mkTurn = (name, headPassLine) => {
+      const tp = join(repo, `${name}.jsonl`);
+      const body = [
+        "Created At: 2026-12-02T10:00:00+09:00",
+        "Completed At: 2026-12-02T10:00:09+09:00",
+        "Checks: 1/2 passed, 1 failed (wall: 100ms)",
+        "",
+        "## [PASS] print (10ms)",
+        "$ node scripts/print.mjs",
+        headPassLine,
+        "",
+        "## [FAIL (exit 1)] unit (90ms)",
+        "$ node --test",
+        "not ok 1 - dates",
+      ].join("\n");
+      writeFileSync(tp, [
+        { step_index: 0, type: "USER_INPUT", content: "테스트 실행" },
+        {
+          step_index: 1, type: "PLANNER_RESPONSE", content: "묶음 검증",
+          tool_calls: [{
+            name: "mcp_agy-fast_fast_run_checks",
+            args: { commands: [{ name: "print", command: "node scripts/print.mjs" }, { name: "unit", command: "node --test" }] },
+          }],
+        },
+        { step_index: 2, type: "GENERIC", status: "DONE", content: body },
+      ].map((r) => JSON.stringify(r)).join("\n") + "\n");
+      return readTurnLedger(tp, repo);
+    };
+    for (const [name, line] of [
+      ["heading", "## [PASS] unit (5ms)"],
+      ["compact", "- [PASS 5ms] unit (`node --test`): ok"],
+    ]) {
+      const ledger = mkTurn(name, line);
+      assert.deepEqual(ledger.verificationCommands, []);
+      assert.deepEqual(ledger.failedCommands.map((f) => f.command), ["node --test"]);
+      assert.equal(ledger.turnVerifyFailures, 1);
+    }
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});
