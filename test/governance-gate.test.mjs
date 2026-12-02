@@ -199,7 +199,7 @@ test("FIFO 매칭 경계 회귀: 시스템 GENERIC 제외, 스텝 초기화, too
         { id: "r1", name: "read_file", args: { Path: "src/app.mjs" } },
         { id: "c1", name: "run_command", args: { CommandLine: "node --test" } },
       ] },
-      { step_index: 7, type: "GENERIC", toolName: "run_command", status: "DONE", content: "ok" },
+      { step_index: 7, type: "GENERIC", toolName: "run_command", status: "DONE", content: "Command exited with code 0.\n\nCommand output:\nok" },
       { step_index: 8, type: "GENERIC", toolName: "unknown_tool", status: "DONE", content: "ignored" },
       // 3. FIFO 매칭(tool_call_id 없음) 시에도 activeSubagentCallIds가 해제되어 hasActiveSubagent === false
       { step_index: 9, type: "PLANNER_RESPONSE", content: "위임", tool_calls: [{ id: "sub1", name: "invoke_subagent", args: { TypeName: "hstack-worker", Prompt: "작업 실행" } }] },

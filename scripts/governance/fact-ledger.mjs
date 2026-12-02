@@ -117,6 +117,12 @@ function unwrapArgs(args) {
 }
 const AGY_SUBAGENT_MSG_RE = /\[Message\][^\n]*?\bsender=([A-Za-z0-9-]{8,80})\b[^\n]*?\bcontent=([\s\S]*)$/;
 const AGY_CREATED_CONVID_RE = /"conversationId"\s*:\s*"([^"]+)"/;
+const AGY_EXIT_CODE_RE = /^Command exited with code (-?\d+)\.$/m;
+export function parseAgyCommandExitCode(out) {
+  const header = String(out ?? "").split(/\r?\nCommand output:\r?\n/, 1)[0];
+  const m = AGY_EXIT_CODE_RE.exec(header);
+  return m ? Number(m[1]) : null;
+}
 // Antigravity JSONL 트랜스크립트 정규화
 function parseAgyTranscript(transcriptPath) {
   if (!transcriptPath || !existsSync(transcriptPath)) return null;
@@ -333,16 +339,29 @@ export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
       if (SHELL_TOOL_NAMES.has(toolName)) {
         const cmd = String(meta?.args?.CommandLine ?? meta?.args?.command ?? "");
         const kind = classifyCommand(cmd);
-        if (kind === "verification") {
-          if (!failed) {
-            base.verificationCommands.push({ command: cmd, stepIndex: ev.stepIndex, outcome: "pass" });
-            base.lastVerifyStepIndex = ev.stepIndex;
-          } else {
+        const applyShellOutcome = (outcome) => {
+          if (outcome === "pass") {
+            if (kind === "verification") {
+              base.verificationCommands.push({ command: cmd, stepIndex: ev.stepIndex, outcome: "pass" });
+              base.lastVerifyStepIndex = ev.stepIndex;
+            }
+          } else if (outcome === "fail") {
             base.failedCommands.push({ command: cmd, stepIndex: ev.stepIndex });
-            base.turnVerifyFailures++;
+            if (kind === "verification") base.turnVerifyFailures++;
           }
-        } else if (failed) {
-          base.failedCommands.push({ command: cmd, stepIndex: ev.stepIndex });
+        };
+        if (loaded.host === "antigravity" && toolName === "run_command") {
+          if (ev.status === "RUNNING" || ev.status === "INVALID") {
+            // 미확정
+          } else if (failed) {
+            applyShellOutcome("fail");
+          } else if (ev.status === "DONE") {
+            const exitCode = parseAgyCommandExitCode(out);
+            if (exitCode === 0) applyShellOutcome("pass");
+            else if (exitCode !== null) applyShellOutcome("fail");
+          }
+        } else {
+          applyShellOutcome(failed ? "fail" : "pass");
         }
       } else if (VERIFICATION_TOOL_NAMES.has(toolName)) {
         base.lastGateStepIndex = ev.stepIndex;
