@@ -226,3 +226,18 @@ test("FIFO 매칭 경계 회귀: 시스템 GENERIC 제외, 스텝 초기화, too
     assert.equal(ledger.activeSubagentCallIds.size, 0);
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });
+
+test("회귀: 감사관 반려 태그([감사 판정: 반려])를 원장이 auditVerdict === 'fail'로 인식", () => {
+  const repo = makeGitRepo("audit-reject");
+  try {
+    const tp = join(repo, "audit-reject.jsonl");
+    const rows = [
+      { step_index: 0, type: "USER_INPUT", content: "민감 경로 수정 감사" },
+      { step_index: 1, type: "PLANNER_RESPONSE", content: "감사 위임", tool_calls: [{ id: "aud1", name: "invoke_subagent", args: { TypeName: "hstack-auditor", Prompt: "" } }] },
+      { step_index: 2, type: "GENERIC", tool_call_id: "aud1", status: "DONE", content: "[감사 판정: 반려]\n근거 부족" },
+    ];
+    writeFileSync(tp, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+    const ledger = readTurnLedger(tp, repo);
+    assert.equal(ledger.auditVerdict, "fail");
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});
