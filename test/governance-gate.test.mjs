@@ -10,6 +10,8 @@ import { sanitizePlainObject } from "../scripts/governance/constants.mjs";
 import { classifyCommand, isStrictlyReadOnlyShell, readGitLedger, readTurnLedger } from "../scripts/governance/fact-ledger.mjs";
 import { classifyRisk, decideVerificationGate, detectDestructiveEdit } from "../scripts/governance/decide-gate.mjs";
 import { handlePreToolGate } from "../scripts/pre-tool-gate.mjs";
+import { handleStop } from "../scripts/stop.mjs";
+import { normalizeHookInput } from "../scripts/host/host.mjs";
 import { createMcpServerHandler } from "../scripts/mcp/server.mjs";
 
 function makeGitRepo(prefix) {
@@ -690,5 +692,33 @@ test("회귀(응급⑤): fast_run_checks commands[] 항목별 표지 매칭(PASS
     ]);
     assert.equal(ledger.turnVerifyFailures, 2);
     assert.equal(ledger.lastVerifyStepIndex, 4);
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});
+
+test("회귀(응급⑦): Antigravity Stop 4필드 정규화 및 terminationReason NO_TOOL_CALL 한정 판정", () => {
+  const repo = makeGitRepo("agy-stop-reason");
+  try {
+    const norm = normalizeHookInput({
+      cwd: repo, terminationReason: "USER_CANCELED", fullyIdle: false, continuationActive: true, executionNum: 2,
+    });
+    assert.equal(norm.terminationReason, "USER_CANCELED");
+    assert.equal(norm.fullyIdle, false);
+    assert.equal(norm.continuationActive, true);
+    assert.equal(norm.executionNum, 2);
+    assert.equal(norm.stopHookActive, false);
+
+    const tp = join(repo, "stop.jsonl");
+    writeFileSync(tp, [
+      { step_index: 0, type: "USER_INPUT", content: "수정" },
+      { step_index: 1, type: "PLANNER_RESPONSE", content: "수정", tool_calls: [{ name: "edit_file", args: { Path: "src/app.mjs" } }] },
+      { step_index: 2, type: "GENERIC", status: "DONE", content: "ok" },
+    ].map((r) => JSON.stringify(r)).join("\n") + "\n");
+
+    for (const reason of ["USER_CANCELED", "ERROR", "MAX_TOKEN_BUDGET_EXCEEDED", "MAX_INVOCATIONS", "MAX_FORCED_INVOCATIONS"]) {
+      const out = handleStop({ cwd: repo, transcriptPath: tp, terminationReason: reason });
+      assert.deepEqual(out, {}, `사유 ${reason}에서 차단되면 안 됨`);
+    }
+    const normal = handleStop({ cwd: repo, transcriptPath: tp, terminationReason: "NO_TOOL_CALL", continuationActive: true });
+    assert.equal(normal.decision, "block");
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });
