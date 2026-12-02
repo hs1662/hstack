@@ -13,6 +13,7 @@ import {
   saveHandoffSnapshot, setHandoffPin,
 } from "../governance/handoff-store.mjs";
 import { decideVerificationGate } from "../governance/decide-gate.mjs";
+import { writeTreeReceipt } from "../governance/tree-receipt.mjs";
 const SERVER_INFO = { name: "hstack-gate", version: "2.0.0" };
 const TOOLS = [
   {
@@ -84,6 +85,11 @@ export function createMcpServerHandler(defaults = {}) {
       const ledger = ctx.transcriptPath ? readTurnLedger(ctx.transcriptPath, ctx.cwd) : null;
       const testInfra = detectTestInfrastructure(ctx.cwd);
       const decision = decideVerificationGate({ claim: args, ledger, gitLedger, config: cfg, testInfra });
+      if (decision.passed) {
+        try {
+          writeTreeReceipt(ctx.cwd, ctx.dataDir, { conversationId: ctx.conversationId, tier: decision.tier, host: ctx.host });
+        } catch {}
+      }
       return textResult(`${decision.receiptText}\n${JSON.stringify({ passed: decision.passed, tier: decision.tier, violations: decision.violations })}`, !decision.passed, ctx.host);
     }
     if (name === "manage_handoff") {

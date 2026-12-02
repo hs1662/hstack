@@ -77,7 +77,7 @@ test("회귀(Wave2-Stop): G1 4경우(sed -i, 리다이렉트, git apply, hstack-
   ];
   for (const c of cases) {
     const repo = makeGitRepo(`g1-${c.name}`);
-    const dataDir = join(repo, ".data");
+    const dataDir = mkdtempSync(join(tmpdir(), `hstack-t4-d-${c.name}-`));
     try {
       const convId = `conv-${c.name}`;
       const tp = join(repo, `${c.name}.jsonl`);
@@ -87,17 +87,21 @@ test("회귀(Wave2-Stop): G1 4경우(sed -i, 리다이렉트, git apply, hstack-
       const res = handleStop({ conversationId: convId, cwd: repo, transcriptPath: tp, terminationReason: "NO_TOOL_CALL" }, { dataDir });
       assert.equal(res.decision, "block", `${c.name} 수정 턴은 Stop에서 차단되어야 함`);
       assert.equal(existsSync(join(dataDir, "turn-baselines", `${sha256(convId)}.json`)), true, "차단 시 기준선 유지");
-    } finally { rmSync(repo, { recursive: true, force: true }); }
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+      rmSync(repo, { recursive: true, force: true });
+    }
   }
 });
 
 test("회귀(Wave2-Receipt): 영수증 허용·재수정 차단·커밋만 허용·문서 면제·무변경 허용·다중 세션 영수증·비-Git 폴백", () => {
   // 1. 영수증 발급 -> 허용(기준선 삭제) -> 재수정 -> 차단, 그리고 커밋만 하면 허용
   const repo = makeGitRepo("receipt-lifecycle");
-  const dataDir = join(repo, ".data");
+  const dataDir = mkdtempSync(join(tmpdir(), "hstack-t4-d-receipt-"));
+  const tpDir = mkdtempSync(join(tmpdir(), "hstack-t4-tp-"));
   try {
     const conv1 = "sess-1";
-    const tp1 = join(repo, "t1.jsonl");
+    const tp1 = join(tpDir, "t1.jsonl");
     handlePreToolGate({ conversationId: conv1, cwd: repo, transcriptPath: tp1, toolCall: { name: "run_command", args: { CommandLine: "sed -i s/1/2/ src/app.mjs" } } }, { dataDir });
     writeFileSync(join(repo, "src/app.mjs"), "export const x = 2;\n");
     writeAgyTurn(tp1, [
@@ -139,7 +143,7 @@ test("회귀(Wave2-Receipt): 영수증 허용·재수정 차단·커밋만 허�
 
     // 영수증 뒤 다시 파일 수정(새 턴) -> 새 트리에는 영수증 없으므로 차단
     const conv2 = "sess-2";
-    const tp2 = join(repo, "t2.jsonl");
+    const tp2 = join(tpDir, "t2.jsonl");
     handlePreToolGate({ conversationId: conv2, cwd: repo, transcriptPath: tp2, toolCall: { name: "run_command", args: { CommandLine: "sed -i s/2/9/ src/app.mjs" } } }, { dataDir });
     writeFileSync(join(repo, "src/app.mjs"), "export const x = 9;\n");
     writeAgyTurn(tp2, [{ name: "run_command", args: { CommandLine: "sed -i s/2/9/ src/app.mjs" } }]);
@@ -174,11 +178,15 @@ test("회귀(Wave2-Receipt): 영수증 허용·재수정 차단·커밋만 허�
     handlePreToolGate({ conversationId: convNoop, cwd: repo, transcriptPath: tp2, toolCall: { name: "run_command", args: { CommandLine: "git status" } } }, { dataDir });
     assert.deepEqual(handleStop({ conversationId: convNoop, cwd: repo, transcriptPath: tp2, terminationReason: "NO_TOOL_CALL" }, { dataDir }), {});
     assert.equal(existsSync(join(dataDir, "turn-baselines", `${sha256(convNoop)}.json`)), false);
-  } finally { rmSync(repo, { recursive: true, force: true }); }
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+    rmSync(tpDir, { recursive: true, force: true });
+    rmSync(repo, { recursive: true, force: true });
+  }
 
   // 5. git 저장소가 아니면 기존 원장 판정과 결과가 같다
   const nonGit = mkdtempSync(join(tmpdir(), "hstack-t4-nongit-"));
-  const ngData = join(nonGit, ".data");
+  const ngData = mkdtempSync(join(tmpdir(), "hstack-t4-ngdata-"));
   try {
     const tpWrite = join(nonGit, "ng-write.jsonl");
     handlePreToolGate({ conversationId: "ng1", cwd: nonGit, transcriptPath: tpWrite, toolCall: { name: "edit_file", args: { Path: "a.js" } } }, { dataDir: ngData });
@@ -189,7 +197,10 @@ test("회귀(Wave2-Receipt): 영수증 허용·재수정 차단·커밋만 허�
     handlePreToolGate({ conversationId: "ng2", cwd: nonGit, transcriptPath: tpShell, toolCall: { name: "run_command", args: { CommandLine: "echo hi" } } }, { dataDir: ngData });
     writeAgyTurn(tpShell, [{ name: "run_command", args: { CommandLine: "echo hi" } }]);
     assert.deepEqual(handleStop({ conversationId: "ng2", cwd: nonGit, transcriptPath: tpShell, terminationReason: "NO_TOOL_CALL" }, { dataDir: ngData }), {});
-  } finally { rmSync(nonGit, { recursive: true, force: true }); }
+  } finally {
+    rmSync(ngData, { recursive: true, force: true });
+    rmSync(nonGit, { recursive: true, force: true });
+  }
 });
 
 test("회귀(Wave2-Matchers): WRITE/SHELL/SUBAGENT 모든 도구명이 양 호스트 pre-tool-gate matcher에 포함", () => {
