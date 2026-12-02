@@ -314,20 +314,50 @@ test("회귀(Wave3-Baseline): 워커 경합·워커 Stop 격리·root 부재·�
     } finally { rmSync(dataDir, { recursive: true, force: true }); rmSync(repo, { recursive: true, force: true }); }
   }
 
-  // 3·4. Antigravity 워커 Stop({}) 및 부모 기준선 무변경 + rootConversationId 부재 시 conversationId 사용
+  // 3·4. Antigravity 워커 Stop 루트 기준선 판정(깨끗한 트리·영수증 트리 허용+기준선 보존, 미검증 트리 차단+blocks/상한 제외)
   {
     const repo = makeGitRepo("w3-worker-root");
     const dataDir = mkData("wroot");
+    const tpDir = mkData("wroot-tp");
     try {
+      const tp = join(tpDir, "w.jsonl");
       handlePreToolGate({ conversationId: "P", cwd: repo, toolCall: { name: "invoke_subagent", args: { TypeName: "hstack-worker" } } }, { dataDir });
       const basePath = join(dataDir, "turn-baselines", `${sha256("P")}.json`);
       const beforeRaw = readFileSyncCompat(basePath);
-      writeFileSync(join(repo, "src/app.mjs"), "export const x = 21;\n");
+      // 3a. 깨끗한 트리에서 워커 Stop -> {} 및 부모 기준선 보존
       assert.deepEqual(handleStop({ conversationId: "W", rootConversationId: "P", cwd: repo, fullyIdle: true, terminationReason: "NO_TOOL_CALL" }, { dataDir }), {});
       assert.equal(existsSync(basePath), true);
       assert.equal(readFileSyncCompat(basePath), beforeRaw);
-      assert.equal(handleStop({ conversationId: "P", cwd: repo, fullyIdle: true, terminationReason: "NO_TOOL_CALL" }, { dataDir }).decision, "block");
-    } finally { rmSync(dataDir, { recursive: true, force: true }); rmSync(repo, { recursive: true, force: true }); }
+
+      // 3b. 루트 PreToolUse 뒤 미검증 수정 상태에서 워커 Stop -> block, 기준선 유지·blocks 무변경(상한 경로 미적용)
+      writeFileSync(join(repo, "src/app.mjs"), "export const x = 21;\n");
+      for (let i = 0; i < 4; i++) {
+        assert.equal(handleStop({ conversationId: "W", rootConversationId: "P", cwd: repo, fullyIdle: true, terminationReason: "NO_TOOL_CALL" }, { dataDir }).decision, "block");
+      }
+      assert.equal(existsSync(basePath), true);
+      assert.equal(readTurnBaseline("P", dataDir).blocks, 0);
+      assert.equal(readFileSyncCompat(basePath), beforeRaw);
+
+      // 3c. 워커가 node --test와 verify_completion을 통과해 영수증이 발급된 뒤 워커 Stop -> {} 및 부모 기준선 보존
+      handlePreToolGate({ conversationId: "W", rootConversationId: "P", cwd: repo, transcriptPath: tp, stepIdx: 4, toolCall: { name: "run_command", args: { CommandLine: "node --test" } } }, { dataDir });
+      writeAgyTurn(tp, [{ name: "read_file", args: { Path: "src/app.mjs" } }, { name: "edit_file", args: { Path: "src/app.mjs" } }], { verified: true });
+      const mcp = createMcpServerHandler({ cwd: repo, dataDir, conversationId: "W", transcriptPath: tp });
+      const vRes = mcp.callTool("verify_completion", {
+        modified_files: ["src/app.mjs"], inspected_files: ["src/app.mjs"],
+        verification_runs: [{ command: "node --test", outcome: "pass" }],
+        unverified_scope: [], self_assessment: "워커 수정 및 node --test 통과 확인.",
+      });
+      assert.notEqual(vRes.isError, true);
+      assert.deepEqual(handleStop({ conversationId: "W", rootConversationId: "P", cwd: repo, fullyIdle: true, terminationReason: "NO_TOOL_CALL" }, { dataDir }), {});
+      assert.equal(existsSync(basePath), true);
+
+      // 4. 기준선 없는 워커 Stop -> {} 허용
+      assert.deepEqual(handleStop({ conversationId: "W2", rootConversationId: "NOBASE", cwd: repo, fullyIdle: true, terminationReason: "NO_TOOL_CALL" }, { dataDir }), {});
+    } finally {
+      rmSync(tpDir, { recursive: true, force: true });
+      rmSync(dataDir, { recursive: true, force: true });
+      rmSync(repo, { recursive: true, force: true });
+    }
   }
 
   // 6·7. 재진입(stop_hook_active:true) 차단 + 같은 턴 3회 차단 뒤 4번째 허용(기준선 삭제 + Claude systemMessage + diagnostic)
