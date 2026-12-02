@@ -510,3 +510,59 @@ test("회귀(응급⑥): transcript.jsonl 전달 시 같은 디렉터리의 tran
     assert.equal(ledgerShort.modifiedFiles.length, 0);
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });
+
+test("회귀(응급③): Antigravity run_command 종료 코드 기반 판독 및 미확정·Claude 분리", () => {
+  const repo = makeGitRepo("agy-exit-code");
+  try {
+    // 1. DONE + Command exited with code 1. 은 실패로 기록 (통과 0건)
+    const tpFail = join(repo, "exit1.jsonl");
+    writeFileSync(tpFail, [
+      { step_index: 0, type: "USER_INPUT", content: "테스트 실행" },
+      { step_index: 1, type: "PLANNER_RESPONSE", content: "실행", tool_calls: [{ name: "run_command", args: { CommandLine: "npm test" } }] },
+      { step_index: 2, type: "GENERIC", status: "DONE", content: "Command exited with code 1.\n\nCommand output:\nFAIL test 1" },
+    ].map((r) => JSON.stringify(r)).join("\n") + "\n");
+    const lFail = readTurnLedger(tpFail, repo);
+    assert.equal(lFail.verificationCommands.length, 0);
+    assert.equal(lFail.failedCommands.length, 1);
+    assert.equal(lFail.turnVerifyFailures, 1);
+
+    // 2. DONE + 표지 없음 / 본문(Command output: 뒤)에만 exit code 0 / RUNNING / INVALID 는 미확정
+    const tpUnknown = join(repo, "unknown.jsonl");
+    writeFileSync(tpUnknown, [
+      { step_index: 0, type: "USER_INPUT", content: "미확정 확인" },
+      { step_index: 1, type: "PLANNER_RESPONSE", content: "실행1", tool_calls: [{ name: "run_command", args: { CommandLine: "npm test" } }] },
+      { step_index: 2, type: "GENERIC", status: "DONE", content: "ok without exit banner" },
+      { step_index: 3, type: "PLANNER_RESPONSE", content: "실행2", tool_calls: [{ name: "run_command", args: { CommandLine: "node --test" } }] },
+      { step_index: 4, type: "GENERIC", status: "DONE", content: "No header.\n\nCommand output:\nCommand exited with code 0." },
+      { step_index: 5, type: "PLANNER_RESPONSE", content: "실행3", tool_calls: [{ name: "run_command", args: { CommandLine: "pytest" } }] },
+      { step_index: 6, type: "GENERIC", status: "RUNNING", content: "running" },
+      { step_index: 7, type: "PLANNER_RESPONSE", content: "실행4", tool_calls: [{ name: "run_command", args: { CommandLine: "go test ./..." } }] },
+      { step_index: 8, type: "GENERIC", status: "INVALID", content: "invalid args" },
+    ].map((r) => JSON.stringify(r)).join("\n") + "\n");
+    const lUnknown = readTurnLedger(tpUnknown, repo);
+    assert.equal(lUnknown.verificationCommands.length, 0);
+    assert.equal(lUnknown.failedCommands.length, 0);
+    assert.equal(lUnknown.turnVerifyFailures, 0);
+
+    // 3. DONE + 헤더 Command exited with code 0. 만 통과로 기록
+    const tpPass = join(repo, "exit0.jsonl");
+    writeFileSync(tpPass, [
+      { step_index: 0, type: "USER_INPUT", content: "통과" },
+      { step_index: 1, type: "PLANNER_RESPONSE", content: "실행", tool_calls: [{ name: "run_command", args: { CommandLine: "node --test" } }] },
+      { step_index: 2, type: "GENERIC", status: "DONE", content: "Created At: x\nCommand exited with code 0.\n\nNo output from the command." },
+    ].map((r) => JSON.stringify(r)).join("\n") + "\n");
+    const lPass = readTurnLedger(tpPass, repo);
+    assert.equal(lPass.verificationCommands.length, 1);
+    assert.equal(lPass.lastVerifyStepIndex, 2);
+
+    // 4. Claude 트랜스크립트는 기존대로 is_error 기준 유지
+    const tpClaude = join(repo, "claude.jsonl");
+    writeFileSync(tpClaude, [
+      { type: "user", sessionId: "c-exit", message: { role: "user", content: "검증" } },
+      { type: "assistant", sessionId: "c-exit", uuid: "a1", message: { role: "assistant", content: [{ type: "tool_use", id: "b1", name: "Bash", input: { command: "node --test" } }] } },
+      { type: "user", sessionId: "c-exit", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "b1", content: "24 passed", is_error: false }] } },
+    ].map((r) => JSON.stringify(r)).join("\n") + "\n");
+    const lClaude = readTurnLedger(tpClaude, repo);
+    assert.equal(lClaude.verificationCommands.length, 1);
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});
