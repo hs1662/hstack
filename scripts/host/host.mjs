@@ -245,6 +245,7 @@ export function parseClaudeTranscript(transcriptPath) {
   const events = [];
   const calls = new Map();
   const asyncLaunches = new Map();
+  const bgShellLaunches = new Set();
   for (const line of lines) {
     if (!line.trim()) continue;
     if (recordIndex >= MAX_RECORDS || events.length >= MAX_EVENTS) {
@@ -330,9 +331,11 @@ export function parseClaudeTranscript(transcriptPath) {
         if (match.call.name === "invoke_subagent" && typeof asyncId === "string" && asyncId) {
           asyncLaunches.set(asyncId, match.call.id);
         }
+        const isBgShell = match.call.name === "run_command" && match.call.args?.run_in_background === true;
+        if (isBgShell && !failed) bgShellLaunches.add(match.call.id);
         const ev = {
           type: "TOOL_RESULT", stepIndex, toolUseId: match.call.id, toolName: match.call.name,
-          status: failed ? "ERROR" : "DONE", content: outText.slice(0, MAX_TEXT_CHARS),
+          status: failed ? "ERROR" : (isBgShell ? "RUNNING" : "DONE"), content: outText.slice(0, MAX_TEXT_CHARS),
           ...(denied ? { error: "tool call denied by pre-tool hook" } : {}),
         };
         match.result = ev;
@@ -342,13 +345,27 @@ export function parseClaudeTranscript(transcriptPath) {
     }
     if (row.origin?.kind === "task-notification" && typeof content === "string") {
       if (hasHeader) {
-        const idMatch = /<task-id>([^<]+)<\/task-id>/.exec(content);
+        const toolUseTag = /<tool-use-id>([^<]+)<\/tool-use-id>/.exec(content);
+        const shellToolUseId = toolUseTag?.[1]?.trim() ?? "";
         const statusMatch = /<status>([^<]+)<\/status>/.exec(content);
+        const st = (statusMatch?.[1] ?? "").trim().toLowerCase();
+        if (shellToolUseId && bgShellLaunches.has(shellToolUseId)) {
+          bgShellLaunches.delete(shellToolUseId);
+          const summaryMatch = /<summary>([\s\S]*?)<\/summary>/.exec(content);
+          const summary = (summaryMatch?.[1] ?? "").trim();
+          const passed = st === "completed" && /\bexit code\s+0\b/i.test(summary);
+          events.push({
+            type: "TOOL_RESULT", stepIndex, toolUseId: shellToolUseId, toolName: "run_command",
+            status: passed ? "DONE" : "ERROR", content: (summary || content).slice(0, MAX_TEXT_CHARS),
+          });
+          continue;
+        }
+        const idMatch = /<task-id>([^<]+)<\/task-id>/.exec(content);
         const resultMatch = /<result>([\s\S]*?)<\/result>/.exec(content);
         const taskId = idMatch?.[1]?.trim() ?? "";
         const toolUseId = asyncLaunches.get(taskId) ?? "";
         if (toolUseId) {
-          const status = (statusMatch?.[1] ?? "").toLowerCase() === "completed" ? "DONE" : "ERROR";
+          const status = st === "completed" ? "DONE" : "ERROR";
           events.push({
             type: "TOOL_RESULT", stepIndex, toolUseId, toolName: "invoke_subagent",
             status, content: (resultMatch?.[1] ?? content).slice(0, MAX_TEXT_CHARS),
@@ -363,6 +380,7 @@ export function parseClaudeTranscript(transcriptPath) {
     if (!text.trim()) continue;
     hasHeader = true;
     calls.clear();
+    bgShellLaunches.clear();
     events.push({ type: "USER_INPUT", stepIndex, content: text });
   }
   if (!isClaude) return null;

@@ -423,7 +423,11 @@ export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
               else if (exitCode !== null) applyShellOutcome(cmd, kind, "fail", ev.stepIndex);
             }
           } else {
-            applyShellOutcome(cmd, kind, failed ? "fail" : "pass", ev.stepIndex);
+            if (ev.status === "RUNNING") {
+              // 백그라운드 시작 결과는 미확정으로 둔다
+            } else {
+              applyShellOutcome(cmd, kind, failed ? "fail" : "pass", ev.stepIndex);
+            }
           }
         }
       } else if (VERIFICATION_TOOL_NAMES.has(toolName)) {
