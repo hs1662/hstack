@@ -322,7 +322,7 @@ export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
   const isWorkerSubagent = (subType) => /(?:^|:)hstack-worker$/i.test(subType);
   const isAuditSubagent = (subType) => /(?:^|:)hstack-auditor$/i.test(subType);
   const isPreflightSubagent = (subType) => /(?:^|:)hstack-challenger$/i.test(subType);
-  const applySubagentOutcome = (subType, out, failed) => {
+  const applySubagentOutcome = (subType, out, failed, allowWorkerCompletion = true) => {
     if (isAuditSubagent(subType)) {
       if (out.includes(MARKERS.AUDIT_VERDICT_PASS)) base.auditVerdict = "pass";
       else if (out.includes(MARKERS.AUDIT_VERDICT_FAIL)) base.auditVerdict = "fail";
@@ -332,7 +332,7 @@ export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
       else if (out.includes(MARKERS.PREFLIGHT_VERDICT_CONDITIONAL)) base.preflightVerdict = "conditional";
       else if (out.includes(MARKERS.PREFLIGHT_VERDICT_REJECT)) base.preflightVerdict = "reject";
     }
-    if (!failed && isWorkerSubagent(subType)) {
+    if (allowWorkerCompletion && !failed && isWorkerSubagent(subType)) {
       base.turnWorkerCompleted = true;
     }
   };
@@ -505,7 +505,7 @@ export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
     if (ev.type === "SUBAGENT_MESSAGE") {
       const launch = subagentLaunches.get(ev.senderId);
       if (launch && launch.turnIndex === base.turnIndex) {
-        applySubagentOutcome(launch.subType, String(ev.content ?? ""), false);
+        applySubagentOutcome(launch.subType, String(ev.content ?? ""), false, false);
       }
     }
   }
