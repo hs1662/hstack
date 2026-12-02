@@ -215,6 +215,22 @@ export function incrementTurnBaselineBlocks(conversationId, dataDir = defaultDat
   }
 }
 
+export function resetTurnBaselineBlocks(conversationId, dataDir = defaultDataDir()) {
+  if (!conversationId || typeof conversationId !== "string") return false;
+  const cur = readTurnBaseline(conversationId, dataDir);
+  if (!cur.exists) return false;
+  try {
+    writeJsonAtomic(baselinePath(conversationId, dataDir), {
+      tree: cur.tree ?? null,
+      turnKey: cur.turnKey ?? null,
+      blocks: 0,
+    }, 0o600);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function clearTurnBaseline(conversationId, dataDir = defaultDataDir()) {
   if (!conversationId || typeof conversationId !== "string") return;
   try { unlinkSync(baselinePath(conversationId, dataDir)); } catch {}

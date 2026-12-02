@@ -6,7 +6,7 @@ import { isExemptDocOrAssetPath } from "./governance/constants.mjs";
 import { readTurnLedger } from "./governance/fact-ledger.mjs";
 import {
   clearTurnBaseline, computeWorktreeFingerprint, diffTreesChangedFiles,
-  hasTreeReceipt, incrementTurnBaselineBlocks, readTurnBaseline, recordStopDiagnostic,
+  hasTreeReceipt, incrementTurnBaselineBlocks, readTurnBaseline, recordStopDiagnostic, resetTurnBaselineBlocks,
 } from "./governance/tree-receipt.mjs";
 export function handleStop(rawInput, opts = {}) {
   const input = normalizeHookInput(rawInput, opts.host);
@@ -53,9 +53,10 @@ export function handleStop(rawInput, opts = {}) {
   if (Array.isArray(changed) && changed.length > 0 && changed.every((f) => isExemptDocOrAssetPath(f))) {
     return allow();
   }
-  // 7. 반복 상한: 3회 차단 뒤 4번째 Stop은 허용하고 기준선 삭제 및 경고
+  // 7. 반복 상한: 3회 차단 뒤 4번째 Stop은 허용(비유휴면 기준선 보존+blocks 0, 유휴면 삭제) 및 경고
   if (baseline.blocks >= 3) {
-    clearTurnBaseline(key, dataDir);
+    if (isBusy) resetTurnBaselineBlocks(key, dataDir);
+    else clearTurnBaseline(key, dataDir);
     const warn = "[완료 검증 상한 초과] 미검증 작업 트리 변경으로 3회 차단되었으나 해결되지 않아 이번 종료를 허용했습니다. 변경 사항을 직접 확인하고 검증을 실행하세요.";
     if (input.host === HOSTS.CLAUDE) return { systemMessage: warn };
     recordStopDiagnostic(key, { reason: "stop_block_limit_exceeded", blocks: baseline.blocks, cwd: input.cwd, currentTree }, dataDir);
