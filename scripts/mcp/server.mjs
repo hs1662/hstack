@@ -126,7 +126,13 @@ export function createMcpServerHandler(defaults = {}) {
     if (method === "notifications/initialized") return null;
     if (method === "initialize") return { jsonrpc: "2.0", id, result: { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: SERVER_INFO } };
     if (method === "tools/list") return { jsonrpc: "2.0", id, result: { tools: TOOLS } };
-    if (method === "tools/call") return { jsonrpc: "2.0", id, result: callTool(params?.name, params?.arguments ?? {}) };
+    if (method === "tools/call") {
+      try {
+        return { jsonrpc: "2.0", id, result: callTool(params?.name, params?.arguments ?? {}) };
+      } catch (err) {
+        return { jsonrpc: "2.0", id, result: textResult(`[MCP 내부 오류] ${String(err?.message ?? err).slice(0, 300)}`, true, defaults.host ?? HOSTS.ANTIGRAVITY) };
+      }
+    }
     return id !== undefined ? { jsonrpc: "2.0", id, error: { code: -32601, message: `Method not found: ${method}` } } : null;
   }
   const callable = (msg) => handleMessage(msg);
@@ -162,7 +168,16 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   rl.on("line", (line) => {
     const req = safeParseJson(line, null);
     if (!req) return;
-    const res = handler.handleMessage(req);
-    if (res) process.stdout.write(JSON.stringify(res) + "\n");
+    try {
+      const res = handler.handleMessage(req);
+      if (res) process.stdout.write(JSON.stringify(res) + "\n");
+    } catch (err) {
+      if (req?.id !== undefined) {
+        process.stdout.write(JSON.stringify({
+          jsonrpc: "2.0", id: req.id,
+          error: { code: -32603, message: String(err?.message ?? err).slice(0, 300) },
+        }) + "\n");
+      }
+    }
   });
 }
