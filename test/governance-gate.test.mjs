@@ -7,7 +7,7 @@ import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { LOCK_TIMEOUT_MS, withFileLock } from "../scripts/core/io.mjs";
 import { sanitizePlainObject } from "../scripts/governance/constants.mjs";
-import { classifyCommand, isStrictlyReadOnlyShell, readGitLedger, readTurnLedger } from "../scripts/governance/fact-ledger.mjs";
+import { classifyCommand, isStrictlyReadOnlyShell, loadTranscriptEvents, readGitLedger, readTurnLedger } from "../scripts/governance/fact-ledger.mjs";
 import { classifyRisk, decideVerificationGate, detectDestructiveEdit } from "../scripts/governance/decide-gate.mjs";
 import { handlePreToolGate } from "../scripts/pre-tool-gate.mjs";
 import { handleStop } from "../scripts/stop.mjs";
@@ -854,5 +854,30 @@ test("회귀(P2): Claude Code 백그라운드 셸 시작 결과 미확정 및 ta
     const fgFail = mk("fg-fail", [bash("t2", { command: "npm test" }), res("t2", "1 failing", true)]);
     assert.equal(fgPass.verificationCommands.length, 1);
     assert.equal(fgFail.turnVerifyFailures, 1);
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});
+
+test("회귀(P3): 전체본이 16MiB를 넘어 사용 불가이면 받은 transcript.jsonl로 폴백", () => {
+  const repo = makeGitRepo("p3-large-full-fallback");
+  try {
+    const logDir = join(repo, ".logs");
+    mkdirSync(logDir, { recursive: true });
+    const shortPath = join(logDir, "transcript.jsonl");
+    const fullPath = join(logDir, "transcript_full.jsonl");
+    const shortRows = [
+      { step_index: 0, type: "USER_INPUT", content: "수정" },
+      { step_index: 1, type: "PLANNER_RESPONSE", content: "수정", tool_calls: [{ name: "edit_file", args: { Path: "src/app.mjs" } }] },
+      { step_index: 2, type: "GENERIC", status: "DONE", content: "ok" },
+    ];
+    const shortRaw = shortRows.map((r) => JSON.stringify(r)).join("\n") + "\n";
+    writeFileSync(shortPath, shortRaw);
+    const hugeRow = JSON.stringify({ step_index: 3, type: "GENERIC", status: "DONE", content: "X".repeat(17 * 1024 * 1024) }) + "\n";
+    writeFileSync(fullPath, shortRaw + hugeRow);
+
+    const loaded = loadTranscriptEvents(shortPath);
+    assert.equal(loaded.available, true);
+    assert.equal(loaded.host, "antigravity");
+    const stopRes = handleStop({ cwd: repo, transcriptPath: shortPath, terminationReason: "NO_TOOL_CALL" });
+    assert.equal(stopRes.decision, "block");
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });
