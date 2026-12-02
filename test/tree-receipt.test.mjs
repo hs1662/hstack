@@ -532,3 +532,47 @@ test("회귀(Wave3-TOCTOU): 검증 시점 트리와 현재 트리 불일치 시 
     }
   }
 });
+
+test("회귀(Wave3-Objects): 대화별 git-objects 격리·종료/교체 시 정리 및 MCP 임시 객체 디렉터리 삭제", () => {
+  const repo = makeGitRepo("obj-cleanup");
+  const dataDir = mkdtempSync(join(tmpdir(), "hstack-t4-obj-d-"));
+  const tpDir = mkdtempSync(join(tmpdir(), "hstack-t4-obj-tp-"));
+  try {
+    const tp = join(tpDir, "obj.jsonl");
+    const cid = "conv-obj-1";
+    const objScopeDir = join(dataDir, "git-objects", sha256(cid));
+    writeFileSync(tp, JSON.stringify({ step_index: 0, type: "USER_INPUT", content: "작업 1" }) + "\n");
+    handlePreInvocation({ conversationId: cid, cwd: repo, transcriptPath: tp, invocationNum: 0, prompt: "작업 1" }, { dataDir });
+    assert.equal(existsSync(objScopeDir), true, "대화별 git-objects/<sha> 디렉터리가 생성되어야 함");
+
+    writeFileSync(join(repo, "src/app.mjs"), "export const x = 77;\n");
+    handlePreToolGate({ conversationId: cid, cwd: repo, transcriptPath: tp, stepIdx: 4, toolCall: { name: "run_command", args: { CommandLine: "node --test" } } }, { dataDir });
+    writeAgyTurn(tp, [{ name: "read_file", args: { Path: "src/app.mjs" } }, { name: "edit_file", args: { Path: "src/app.mjs" } }], { verified: true });
+    const mcp = createMcpServerHandler({ cwd: repo, dataDir, conversationId: cid, transcriptPath: tp });
+    const gateRes = mcp.callTool("verify_completion", {
+      modified_files: ["src/app.mjs"], inspected_files: ["src/app.mjs"],
+      verification_runs: [{ command: "node --test", outcome: "pass" }],
+      unverified_scope: [], self_assessment: "객체 정리 확인.",
+    });
+    assert.notEqual(gateRes.isError, true);
+    // MCP 임시 객체 디렉터리(tmp-*)가 남지 않아야 함
+    const subEntries = readdirSync(join(dataDir, "git-objects"));
+    assert.equal(subEntries.some((n) => n.startsWith("tmp-")), false, `임시 객체 디렉터리 잔존: ${subEntries.join(",")}`);
+
+    // Stop 허용 시 대화별 객체 디렉터리 삭제
+    assert.deepEqual(handleStop({ conversationId: cid, cwd: repo, transcriptPath: tp, fullyIdle: true, terminationReason: "NO_TOOL_CALL" }, { dataDir }), {});
+    assert.equal(existsSync(objScopeDir), false, "Stop 허용 뒤 대화별 객체 디렉터리가 삭제되어야 함");
+
+    // 턴 시작 교체 시 기존 객체 디렉터리를 정리하고 새 객체로 재계산하며, 문서 면제 diff도 정상 작동
+    writeFileSync(tp, JSON.stringify({ step_index: 0, type: "USER_INPUT", content: "턴 2" }) + "\n");
+    handlePreInvocation({ conversationId: cid, cwd: repo, transcriptPath: tp, invocationNum: 0, prompt: "턴 2" }, { dataDir });
+    assert.equal(existsSync(objScopeDir), true);
+    writeFileSync(join(repo, "README.md"), "# doc update\n");
+    assert.deepEqual(handleStop({ conversationId: cid, cwd: repo, transcriptPath: tp, fullyIdle: true, terminationReason: "NO_TOOL_CALL" }, { dataDir }), {});
+    assert.equal(existsSync(objScopeDir), false);
+  } finally {
+    rmSync(tpDir, { recursive: true, force: true });
+    rmSync(dataDir, { recursive: true, force: true });
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
