@@ -392,18 +392,18 @@ export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
             }
           } else if (ev.status === "DONE") {
             const items = parseRunChecksItems(out);
-            const used = new Set();
             for (const c of cmds) {
               const cmdStr = String(c?.command ?? "").trim();
               const label = String(c?.name ?? "").trim();
               if (!cmdStr) continue;
-              let matchIdx = label ? items.findIndex((it, idx) => !used.has(idx) && it.label === label) : -1;
-              if (matchIdx < 0) matchIdx = items.findIndex((it, idx) => !used.has(idx) && (it.label === cmdStr || it.cmd === cmdStr));
-              if (matchIdx < 0) continue;
-              used.add(matchIdx);
-              const matched = items[matchIdx];
+              let matches = label ? items.filter((it) => it.label === label) : [];
+              if (matches.length === 0) {
+                matches = items.filter((it) => it.label === cmdStr || (it.cmd && it.cmd === cmdStr));
+              }
+              if (matches.length === 0) continue;
+              const allPass = matches.every((it) => it.status === "PASS");
               const kind = classifyCommand(cmdStr);
-              applyShellOutcome(cmdStr, kind, matched.status === "PASS" ? "pass" : "fail", ev.stepIndex);
+              applyShellOutcome(cmdStr, kind, allPass ? "pass" : "fail", ev.stepIndex);
             }
           }
         } else {
