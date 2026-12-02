@@ -111,6 +111,7 @@ test("회귀(Wave2-Receipt): 영수증 허용·재수정 차단·커밋만 허�
     const tp1 = join(tpDir, "t1.jsonl");
     handlePreToolGate({ conversationId: conv1, cwd: repo, transcriptPath: tp1, toolCall: { name: "run_command", args: { CommandLine: "sed -i s/1/2/ src/app.mjs" } } }, { dataDir });
     writeFileSync(join(repo, "src/app.mjs"), "export const x = 2;\n");
+    handlePreToolGate({ conversationId: conv1, cwd: repo, transcriptPath: tp1, stepIdx: 4, toolCall: { name: "run_command", args: { CommandLine: "node --test" } } }, { dataDir });
     writeAgyTurn(tp1, [
       { name: "read_file", args: { Path: "src/app.mjs" } },
       { name: "run_command", args: { CommandLine: "sed -i s/1/2/ src/app.mjs" } },
@@ -158,6 +159,7 @@ test("회귀(Wave2-Receipt): 영수증 허용·재수정 차단·커밋만 허�
 
     // 2. 두 세션이 서로 다른 트리에 영수증을 만들면 둘 다 남는다
     writeFileSync(join(repo, "src/app.mjs"), "export const x = 10;\n");
+    handlePreToolGate({ conversationId: conv2, cwd: repo, transcriptPath: tp2, stepIdx: 4, toolCall: { name: "run_command", args: { CommandLine: "node --test" } } }, { dataDir });
     writeAgyTurn(tp2, [
       { name: "read_file", args: { Path: "src/app.mjs" } },
       { name: "edit_file", args: { Path: "src/app.mjs" } },

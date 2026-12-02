@@ -215,15 +215,49 @@ export function recordStopDiagnostic(baselineKey, detail = {}, dataDir = default
   } catch {}
 }
 
-export function writeTreeReceipt(cwd, dataDir = defaultDataDir(), diagnostic = {}) {
-  const tree = computeWorktreeFingerprint(cwd, dataDir);
-  if (!tree) return null;
-  const p = receiptPath(tree, dataDir);
+export function verifyTreesPath(conversationId, dataDir = defaultDataDir()) {
+  return join(resolve(dataDir), "verify-trees", `${sha256(conversationId)}.json`);
+}
+
+export function recordVerifyTree(conversationId, itemKey, treeOid, dataDir = defaultDataDir()) {
+  if (!conversationId || typeof conversationId !== "string" || !itemKey) return false;
+  try {
+    const p = verifyTreesPath(conversationId, dataDir);
+    const existing = (!existsSync(p) || isSymlink(p)) ? {} : (readJsonSafe(p, {}) ?? {});
+    const next = existing && typeof existing === "object" && !Array.isArray(existing) ? { ...existing } : {};
+    next[String(itemKey)] = isValidTreeOid(treeOid) ? treeOid : null;
+    writeJsonAtomic(p, next, 0o600);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function readVerifyTree(conversationId, itemKey, dataDir = defaultDataDir()) {
+  if (!conversationId || typeof conversationId !== "string" || !itemKey) return { found: false, tree: null };
+  const p = verifyTreesPath(conversationId, dataDir);
+  if (!existsSync(p) || isSymlink(p)) return { found: false, tree: null };
+  const map = readJsonSafe(p, null);
+  if (!map || typeof map !== "object" || !Object.hasOwn(map, String(itemKey))) {
+    return { found: false, tree: null };
+  }
+  const val = map[String(itemKey)];
+  return { found: true, tree: isValidTreeOid(val) ? val : null };
+}
+
+export function writeTreeReceiptForOid(treeOid, dataDir = defaultDataDir(), diagnostic = {}) {
+  if (!isValidTreeOid(treeOid)) return null;
+  const p = receiptPath(treeOid, dataDir);
   writeJsonAtomic(p, {
-    tree,
+    tree: treeOid,
     _diagnostic: { ...diagnostic, issuedAt: new Date().toISOString() },
   }, 0o600);
-  return tree;
+  return treeOid;
+}
+
+export function writeTreeReceipt(cwd, dataDir = defaultDataDir(), diagnostic = {}) {
+  const tree = computeWorktreeFingerprint(cwd, dataDir);
+  return writeTreeReceiptForOid(tree, dataDir, diagnostic);
 }
 
 export function hasTreeReceipt(treeOid, dataDir = defaultDataDir()) {

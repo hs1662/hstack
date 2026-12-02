@@ -267,7 +267,7 @@ function createEmptyLedger(cwd) {
     latestPlannerStepIndex: null, lastPlannerReply: "", lastPlannerThinking: "",
     modifiedFiles: [], inspectedFiles: [], verificationCommands: [], failedCommands: [],
     turnCodeWrittenFiles: new Set(), seenToolUseIds: new Set(), activeSubagentCallIds: new Set(),
-    lastWriteStepIndex: -1, lastVerifyStepIndex: -1, lastGateStepIndex: -1,
+    lastWriteStepIndex: -1, lastVerifyStepIndex: -1, lastVerifyKey: null, lastGateStepIndex: -1,
     lastGatePassed: false, gateDenialCount: 0, turnToolFailures: 0, turnVerifyFailures: 0,
     auditDispatched: false, auditVerdict: null,
     preflightDispatched: false, preflightVerdict: null, userVoteObserved: false,
@@ -303,6 +303,7 @@ export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
     base.failedCommands = [];
     base.lastWriteStepIndex = -1;
     base.lastVerifyStepIndex = -1;
+    base.lastVerifyKey = null;
     base.lastGateStepIndex = -1;
     base.lastGatePassed = false;
     base.gateDenialCount = 0;
@@ -359,11 +360,15 @@ export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
       if (isWorkerSubagent(subType)) base.turnWorkerDispatched = true;
     }
   };
-  const applyShellOutcome = (cmd, kind, outcome, stepIndex) => {
+  const applyShellOutcome = (cmd, kind, outcome, stepIndex, verifyKey = null) => {
+    if (kind === "mutation" && !/^\s*git\s+(?:add|commit)\b/i.test(cmd)) {
+      base.lastWriteStepIndex = Math.max(base.lastWriteStepIndex, stepIndex);
+    }
     if (outcome === "pass") {
       if (kind === "verification") {
-        base.verificationCommands.push({ command: cmd, stepIndex, outcome: "pass" });
+        base.verificationCommands.push({ command: cmd, stepIndex, outcome: "pass", ...(verifyKey ? { key: verifyKey } : {}) });
         base.lastVerifyStepIndex = stepIndex;
+        base.lastVerifyKey = verifyKey ?? null;
       }
     } else if (outcome === "fail") {
       base.failedCommands.push({ command: cmd, stepIndex });
@@ -410,12 +415,13 @@ export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
       const out = String(ev.content ?? "");
       if (failed && !/denied by pre-tool hook/i.test(ev.error ?? "")) base.turnToolFailures++;
       if (SHELL_TOOL_NAMES.has(toolName)) {
+        const syncKey = loaded.host === "claude" ? (ev.toolUseId || meta?.id || null) : String(ev.stepIndex);
         if (toolName === "mcp_agy-fast_fast_run_checks" && Array.isArray(meta?.args?.commands)) {
           const cmds = meta.args.commands;
           if (failed) {
             for (const c of cmds) {
               const cmdStr = String(c?.command ?? "");
-              if (cmdStr) applyShellOutcome(cmdStr, classifyCommand(cmdStr), "fail", ev.stepIndex);
+              if (cmdStr) applyShellOutcome(cmdStr, classifyCommand(cmdStr), "fail", ev.stepIndex, syncKey);
             }
           } else if (ev.status === "DONE") {
             const items = parseRunChecksItems(out);
@@ -430,7 +436,7 @@ export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
               if (matches.length === 0) continue;
               const allPass = matches.every((it) => it.status === "PASS");
               const kind = classifyCommand(cmdStr);
-              applyShellOutcome(cmdStr, kind, allPass ? "pass" : "fail", ev.stepIndex);
+              applyShellOutcome(cmdStr, kind, allPass ? "pass" : "fail", ev.stepIndex, syncKey);
             }
           }
         } else {
@@ -439,21 +445,21 @@ export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
           if (loaded.host === "antigravity" && toolName === "run_command") {
             if (ev.status === "RUNNING") {
               const tm = AGY_BG_TASK_ID_RE.exec(out);
-              if (tm) bgTasks.set(tm[1], { cmd, kind, turnIndex: base.turnIndex });
+              if (tm) bgTasks.set(tm[1], { cmd, kind, turnIndex: base.turnIndex, verifyKey: String(ev.stepIndex) });
             } else if (ev.status === "INVALID") {
               // 미확정
             } else if (failed) {
-              applyShellOutcome(cmd, kind, "fail", ev.stepIndex);
+              applyShellOutcome(cmd, kind, "fail", ev.stepIndex, syncKey);
             } else if (ev.status === "DONE") {
               const exitCode = parseAgyCommandExitCode(out);
-              if (exitCode === 0) applyShellOutcome(cmd, kind, "pass", ev.stepIndex);
-              else if (exitCode !== null) applyShellOutcome(cmd, kind, "fail", ev.stepIndex);
+              if (exitCode === 0) applyShellOutcome(cmd, kind, "pass", ev.stepIndex, syncKey);
+              else if (exitCode !== null) applyShellOutcome(cmd, kind, "fail", ev.stepIndex, syncKey);
             }
           } else {
             if (ev.status === "RUNNING") {
               // 백그라운드 시작 결과는 미확정으로 둔다
             } else {
-              applyShellOutcome(cmd, kind, failed ? "fail" : "pass", ev.stepIndex);
+              applyShellOutcome(cmd, kind, failed ? "fail" : "pass", ev.stepIndex, syncKey);
             }
           }
         }
@@ -488,8 +494,8 @@ export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
           applyShellOutcome(task.cmd, task.kind, "fail", ev.stepIndex);
         } else {
           const exitCode = parseAgyCommandExitCode(ev.content);
-          if (exitCode === 0) applyShellOutcome(task.cmd, task.kind, "pass", ev.stepIndex);
-          else if (exitCode !== null) applyShellOutcome(task.cmd, task.kind, "fail", ev.stepIndex);
+          if (exitCode === 0) applyShellOutcome(task.cmd, task.kind, "pass", ev.stepIndex, task.verifyKey);
+          else if (exitCode !== null) applyShellOutcome(task.cmd, task.kind, "fail", ev.stepIndex, task.verifyKey);
         }
       }
       continue;

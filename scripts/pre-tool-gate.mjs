@@ -7,11 +7,11 @@ import {
   normalizeHookInput, shortMcpToolName,
 } from "./host/host.mjs";
 import {
-  ALL_HSTACK_MCP_TOOLS, isExemptDocOrAssetPath, WRITE_TOOL_NAMES,
+  ALL_HSTACK_MCP_TOOLS, isExemptDocOrAssetPath, SHELL_TOOL_NAMES, WRITE_TOOL_NAMES,
 } from "./governance/constants.mjs";
-import { readTurnLedger } from "./governance/fact-ledger.mjs";
+import { classifyCommand, readTurnLedger } from "./governance/fact-ledger.mjs";
 import { detectDestructiveEdit, isSensitivePath } from "./governance/decide-gate.mjs";
-import { ensureTurnBaseline } from "./governance/tree-receipt.mjs";
+import { computeWorktreeFingerprint, ensureTurnBaseline, recordVerifyTree } from "./governance/tree-receipt.mjs";
 function extractWriteTargets(toolName, args, cwd) {
   const items = [];
   if (Array.isArray(args?.edits)) {
@@ -62,6 +62,21 @@ export function handlePreToolGate(rawInput, opts = {}) {
   // hstack MCP 도구가 아닌 호출 시 턴 기준선 지문을 배타 생성(실패해도 도구 호출 차단 금지)
   if (input.baselineKey) {
     ensureTurnBaseline(input.baselineKey, input.cwd, dataDir);
+  }
+  // 검증 셸 도구 호출 시 실제 conversationId와 항목 키(Claude toolUseId / Antigravity stepIdx)로 검증 시점 트리 기록
+  if ((SHELL_TOOL_NAMES.has(toolName) || SHELL_TOOL_NAMES.has(rawName)) && input.conversationId) {
+    const isVerifyCall = toolName === "mcp_agy-fast_fast_run_checks"
+      ? (Array.isArray(input.toolArgs?.commands) && input.toolArgs.commands.some((c) => classifyCommand(String(c?.command ?? "")) === "verification"))
+      : classifyCommand(String(input.toolArgs?.CommandLine ?? input.toolArgs?.command ?? "")) === "verification";
+    const itemKey = input.host === HOSTS.CLAUDE
+      ? input.toolUseId
+      : (input.stepIdx !== undefined ? String(input.stepIdx) : "");
+    if (isVerifyCall && itemKey) {
+      try {
+        const tree = computeWorktreeFingerprint(input.cwd, dataDir);
+        recordVerifyTree(input.conversationId, itemKey, tree, dataDir);
+      } catch {}
+    }
   }
   // 2. 서킷브레이커: 안전장치 제거·민감 파일 대규모 삭제 감지 시 사전검토/표결 요구 (쓰기 도구일 때만 원장 파싱)
   if (WRITE_TOOL_NAMES.has(toolName) || WRITE_TOOL_NAMES.has(rawName)) {

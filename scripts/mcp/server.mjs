@@ -13,7 +13,7 @@ import {
   saveHandoffSnapshot, setHandoffPin,
 } from "../governance/handoff-store.mjs";
 import { decideVerificationGate } from "../governance/decide-gate.mjs";
-import { writeTreeReceipt } from "../governance/tree-receipt.mjs";
+import { computeWorktreeFingerprint, readVerifyTree, writeTreeReceiptForOid } from "../governance/tree-receipt.mjs";
 const SERVER_INFO = { name: "hstack-gate", version: "2.0.0" };
 const TOOLS = [
   {
@@ -85,12 +85,33 @@ export function createMcpServerHandler(defaults = {}) {
       const ledger = ctx.transcriptPath ? readTurnLedger(ctx.transcriptPath, ctx.cwd) : null;
       const testInfra = detectTestInfrastructure(ctx.cwd);
       const decision = decideVerificationGate({ claim: args, ledger, gitLedger, config: cfg, testInfra });
+      let finalDecision = decision;
       if (decision.passed) {
-        try {
-          writeTreeReceipt(ctx.cwd, ctx.dataDir, { conversationId: ctx.conversationId, tier: decision.tier, host: ctx.host });
-        } catch {}
+        const verifyKey = ledger?.lastVerifyKey ?? null;
+        const rec = (ctx.conversationId && verifyKey)
+          ? readVerifyTree(ctx.conversationId, verifyKey, ctx.dataDir)
+          : { found: false, tree: null };
+        if (rec.found && rec.tree !== null) {
+          const currentTree = computeWorktreeFingerprint(ctx.cwd, ctx.dataDir);
+          if (currentTree && rec.tree === currentTree) {
+            try {
+              writeTreeReceiptForOid(currentTree, ctx.dataDir, { conversationId: ctx.conversationId, tier: decision.tier, host: ctx.host });
+            } catch {}
+          } else if (currentTree && rec.tree !== currentTree) {
+            const violations = [
+              ...decision.violations,
+              { rule: "R6", message: "마지막 검증 뒤 작업 트리가 바뀌었다. 검증이 추적 파일을 고쳤거나 검증 뒤 수정했다. 다시 실행하라" },
+            ];
+            finalDecision = {
+              ...decision,
+              passed: false,
+              violations,
+              receiptText: `[완료 검증 반려] 위반 ${violations.length}건:\n${violations.map((v) => `- [${v.rule}] ${v.message}`).join("\n")}`,
+            };
+          }
+        }
       }
-      return textResult(`${decision.receiptText}\n${JSON.stringify({ passed: decision.passed, tier: decision.tier, violations: decision.violations })}`, !decision.passed, ctx.host);
+      return textResult(`${finalDecision.receiptText}\n${JSON.stringify({ passed: finalDecision.passed, tier: finalDecision.tier, violations: finalDecision.violations })}`, !finalDecision.passed, ctx.host);
     }
     if (name === "manage_handoff") {
       const action = String(args.action ?? "");
