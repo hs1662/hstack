@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { readJsonSafe, sha256 } from "../scripts/core/io.mjs";
 import { SHELL_TOOL_NAMES, SUBAGENT_TOOL_NAMES, WRITE_TOOL_NAMES } from "../scripts/governance/constants.mjs";
-import { computeWorktreeFingerprint } from "../scripts/governance/tree-receipt.mjs";
+import { computeWorktreeFingerprint, readTurnBaseline } from "../scripts/governance/tree-receipt.mjs";
 import { handlePreInvocation } from "../scripts/prompt-router.mjs";
 import { handlePreToolGate } from "../scripts/pre-tool-gate.mjs";
 import { handleClaude } from "../scripts/hooks/claude.mjs";
@@ -572,6 +572,38 @@ test("회귀(Wave3-Objects): 대화별 git-objects 격리·종료/교체 시 정
     assert.equal(existsSync(objScopeDir), false);
   } finally {
     rmSync(tpDir, { recursive: true, force: true });
+    rmSync(dataDir, { recursive: true, force: true });
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("회귀(Wave3b-BusyCap): 비유휴 상한 도달 시 기준선 보존·blocks 0 초기화 및 최종 유휴 Stop 차단", () => {
+  const repo = makeGitRepo("w3b-busy-cap");
+  const dataDir = mkdtempSync(join(tmpdir(), "hstack-t4-busycap-"));
+  try {
+    const sid = "S-BUSY";
+    const busy = [{ id: "w1", type: "subagent", status: "running" }];
+    // 1. Agent PreToolUse
+    handlePreToolGate({ session_id: sid, hook_event_name: "PreToolUse", cwd: repo, tool_name: "Agent", tool_use_id: "t0", tool_input: {} }, { dataDir });
+    // 2. 파일 수정
+    writeFileSync(join(repo, "src/app.mjs"), "export const x = 201;\n");
+    // 3. background_tasks: running 상태 Stop 4회
+    for (let i = 1; i <= 3; i++) {
+      const r = handleStop({ session_id: sid, hook_event_name: "Stop", cwd: repo, stop_hook_active: i > 1, background_tasks: busy }, { dataDir });
+      assert.equal(r.decision, "block", `${i}번째 비유휴 Stop은 차단되어야 함`);
+    }
+    const r4 = handleStop({ session_id: sid, hook_event_name: "Stop", cwd: repo, stop_hook_active: true, background_tasks: busy }, { dataDir });
+    assert.equal(r4.decision, undefined);
+    assert.ok(typeof r4.systemMessage === "string" && r4.systemMessage.length > 0, "4번째 비유휴 Stop은 systemMessage를 반환해야 함");
+    const baselineAfterBusyCap = readTurnBaseline(sid, dataDir);
+    assert.equal(baselineAfterBusyCap.exists, true, "비유휴 상한 후에도 기준선 파일이 남아 있어야 함");
+    assert.equal(baselineAfterBusyCap.blocks, 0, "비유휴 상한 후 blocks가 0으로 초기화되어야 함");
+    // 4. 같은 session_id로 워커 Bash PreToolUse (수정 없음)
+    handlePreToolGate({ session_id: sid, hook_event_name: "PreToolUse", cwd: repo, tool_name: "Bash", tool_use_id: "t5", agent_id: "w1", tool_input: { command: "node --test 2>&1 | tail -n 15" } }, { dataDir });
+    // 5. background_tasks: [] 상태 유휴 Stop -> 차단
+    const rFinal = handleStop({ session_id: sid, hook_event_name: "Stop", cwd: repo, stop_hook_active: false, background_tasks: [] }, { dataDir });
+    assert.equal(rFinal.decision, "block");
+  } finally {
     rmSync(dataDir, { recursive: true, force: true });
     rmSync(repo, { recursive: true, force: true });
   }
