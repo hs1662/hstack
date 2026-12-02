@@ -37,6 +37,7 @@ flowchart TD
   - `verify_completion` rejects issuing a receipt if verification commands modify git-tracked files.
   - Abandoned conversation `git-objects/<sha>/` directories remain until the next turn starts.
   - Worker Stop hooks are also judged against the root baseline, blocking workers that try to exit with unverified changes.
+  - Antigravity parents do not automatically treat worker messages as worker completion; a parent closing via `verify_completion` directly must cite inspected modified files, whereas parent verification is not needed once the worker obtains a receipt for the current worktree.
 
 ## 4. Roles and Relationship of the 3 Skills
 
