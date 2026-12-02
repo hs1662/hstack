@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -110,5 +110,18 @@ test("보안 불변식 3: Claude 트랜스크립트 origin.kind 검증·malforme
     assert.match(deny.hookSpecificOutput.permissionDecisionReason, /`Agent`/);
     assert.doesNotMatch(deny.hookSpecificOutput.permissionDecisionReason, /invoke_subagent/);
     assert.equal(translateHostToolNames("`run_command`", HOSTS.CLAUDE), "`Bash`");
+
+    // 4. 512KB 초과 단일 메시지 줄도 거절하지 않고 available: true로 파싱 (MAX_TEXT_CHARS 절단 유지)
+    const hugeTp = join(dir, "huge-line.jsonl");
+    const hugeText = "A".repeat(600 * 1024);
+    const hugeRows = [
+      { type: "user", sessionId: "c2", message: { role: "user", content: hugeText } },
+      { type: "assistant", sessionId: "c2", uuid: "u2", message: { role: "assistant", content: [{ type: "tool_use", id: "b1", name: "Bash", input: { command: "node --test" } }] } },
+      { type: "user", sessionId: "c2", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "b1", content: "ok" }] } },
+    ];
+    writeFileSync(hugeTp, hugeRows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+    const hugeParsed = parseClaudeTranscript(hugeTp);
+    assert.equal(hugeParsed.available, true);
+    assert.equal(hugeParsed.events[0].type, "USER_INPUT");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

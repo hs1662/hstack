@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { LOCK_TIMEOUT_MS, withFileLock } from "../scripts/core/io.mjs";
@@ -479,4 +479,34 @@ test("회귀(1C): shell-tree 제거 뒤에도 셸 도구 호출은 항상 allow 
 
 test("회귀(응급②): 훅 타임아웃(5s) 충돌 방지를 위해 LOCK_TIMEOUT_MS가 1500ms 이하", () => {
   assert.ok(LOCK_TIMEOUT_MS <= 1500, `LOCK_TIMEOUT_MS=${LOCK_TIMEOUT_MS} > 1500`);
+});
+
+test("회귀(응급⑥): transcript.jsonl 전달 시 같은 디렉터리의 transcript_full.jsonl 우선 읽기 (심볼릭 링크 제외)", () => {
+  const repo = makeGitRepo("full-transcript");
+  try {
+    const logDir = join(repo, ".logs");
+    mkdirSync(logDir, { recursive: true });
+    const shortPath = join(logDir, "transcript.jsonl");
+    const fullPath = join(logDir, "transcript_full.jsonl");
+    writeFileSync(shortPath, [
+      { step_index: 0, type: "USER_INPUT", content: "작업" },
+      { step_index: 1, type: "PLANNER_RESPONSE", content: "잘린본" },
+    ].map((r) => JSON.stringify(r)).join("\n") + "\n");
+    writeFileSync(fullPath, [
+      { step_index: 0, type: "USER_INPUT", content: "작업" },
+      { step_index: 1, type: "PLANNER_RESPONSE", content: "수정", tool_calls: [{ name: "edit_file", args: { Path: "src/app.mjs" } }] },
+      { step_index: 2, type: "GENERIC", status: "DONE", content: "ok" },
+    ].map((r) => JSON.stringify(r)).join("\n") + "\n");
+    const ledgerFull = readTurnLedger(shortPath, repo);
+    assert.ok(ledgerFull.modifiedFiles.includes("src/app.mjs"));
+
+    // 심볼릭 링크로 된 transcript_full.jsonl은 무시하고 transcript.jsonl로 폴백
+    rmSync(fullPath);
+    const victim = join(repo, "victim.jsonl");
+    writeFileSync(victim, JSON.stringify({ step_index: 0, type: "USER_INPUT", content: "위조" }) + "\n");
+    symlinkSync(victim, fullPath);
+    const ledgerShort = readTurnLedger(shortPath, repo);
+    assert.equal(ledgerShort.lastPlannerReply, "잘린본");
+    assert.equal(ledgerShort.modifiedFiles.length, 0);
+  } finally { rmSync(repo, { recursive: true, force: true }); }
 });
