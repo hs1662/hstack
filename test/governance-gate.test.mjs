@@ -1007,3 +1007,47 @@ test("회귀(Wave3-P2): backgroundTaskId 기반 백그라운드 판정 및 요�
     assert.equal(done.turnVerifyFailures, 1);
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });
+
+test("회귀(Wave3-Classifier-Audit): 단일 & 백그라운드 체인 차단 및 읽기 전용 리다이렉트 분류 보존", () => {
+  for (const cmd of [
+    "node --test & false",
+    "node --test & python3 script.py",
+    "node --test 2>&1 & false",
+    "git status & false",
+  ]) {
+    assert.equal(classifyCommand(cmd), "mutation", `mutation이어야 함: ${cmd}`);
+    assert.notEqual(classifyCommand(cmd), "verification", `verification이면 안 됨: ${cmd}`);
+  }
+  assert.equal(classifyCommand("git status 2>&1"), "readonly");
+  assert.equal(classifyCommand("git diff 2>/dev/null"), "readonly");
+  assert.equal(isStrictlyReadOnlyShell("git status && ls -la"), true);
+
+  const repo = makeGitRepo("classifier-audit-readonly");
+  try {
+    const tp = join(repo, "t.jsonl");
+    writeFileSync(join(repo, "src/app.mjs"), "export const x = 2;\n");
+    writeFileSync(tp, [
+      { step_index: 0, type: "USER_INPUT", content: "수정 후 읽기 전용 조회" },
+      { step_index: 1, type: "PLANNER_RESPONSE", content: "수정", tool_calls: [{ name: "edit_file", args: { Path: "src/app.mjs" } }] },
+      { step_index: 2, type: "GENERIC", status: "DONE", content: "ok" },
+      { step_index: 3, type: "PLANNER_RESPONSE", content: "검증", tool_calls: [{ name: "run_command", args: { CommandLine: "node --test" } }] },
+      { step_index: 4, type: "GENERIC", status: "DONE", content: "Command exited with code 0." },
+      { step_index: 5, type: "PLANNER_RESPONSE", content: "상태 확인", tool_calls: [{ name: "run_command", args: { CommandLine: "git status 2>&1" } }] },
+      { step_index: 6, type: "GENERIC", status: "DONE", content: "Command exited with code 0." },
+    ].map((r) => JSON.stringify(r)).join("\n") + "\n");
+    const ledger = readTurnLedger(tp, repo);
+    assert.ok(ledger.lastWriteStepIndex < ledger.lastVerifyStepIndex, "검증 뒤 읽기 전용 2>&1 명령이 lastWriteStepIndex를 덮어쓰면 안 됨");
+    const gate = decideVerificationGate({
+      claim: {
+        modified_files: ["src/app.mjs"], inspected_files: ["src/app.mjs"],
+        verification_runs: [{ command: "node --test", outcome: "pass" }],
+        unverified_scope: [], self_assessment: "읽기 전용 조회 후에도 검증 유지 확인.",
+      },
+      ledger,
+      gitLedger: readGitLedger(repo),
+    });
+    assert.equal(gate.passed, true);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
