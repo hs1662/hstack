@@ -566,3 +566,57 @@ test("회귀(응급③): Antigravity run_command 종료 코드 기반 판독 및
     assert.equal(lClaude.verificationCommands.length, 1);
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });
+
+test("회귀(응급④): Antigravity RUNNING 백그라운드 task id -> SYSTEM_MESSAGE 완료 통지 매칭", () => {
+  const repo = makeGitRepo("agy-bg-task");
+  try {
+    const tid1 = "00a85a88-8c22-4653-b043-5e6ca727f998/task-29";
+    const tid2 = "00a85a88-8c22-4653-b043-5e6ca727f998/task-86";
+    const tid3 = "00a85a88-8c22-4653-b043-5e6ca727f998/task-99";
+    const tp = join(repo, "bg.jsonl");
+    const rows = [
+      { step_index: 0, type: "USER_INPUT", content: "백그라운드 검증" },
+      // 1. RUNNING 직후에는 미확정 + still running 중간 알림 무시 -> finished(exit 0) 후 통과
+      { step_index: 1, type: "PLANNER_RESPONSE", content: "실행", tool_calls: [{ name: "run_command", args: { CommandLine: "node --test" } }] },
+      { step_index: 2, type: "GENERIC", status: "RUNNING", content: `Created At: x\nTool is running as a background task with task id: ${tid1}\nTask Description: node --test` },
+      { step_index: 3, type: "SYSTEM_MESSAGE", source: "SYSTEM", status: "DONE", content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-02T01:00:00Z sender=${tid1} priority=MESSAGE_PRIORITY_HIGH content=Background command is still running after 30s\n</SYSTEM_MESSAGE>` },
+    ];
+    writeFileSync(tp, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+    const mid = readTurnLedger(tp, repo);
+    assert.equal(mid.verificationCommands.length, 0);
+    assert.equal(mid.failedCommands.length, 0);
+
+    rows.push({
+      step_index: 4, type: "SYSTEM_MESSAGE", source: "SYSTEM", status: "DONE",
+      content: `The following is a <SYSTEM_MESSAGE>\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-02T01:00:10Z sender=${tid1} priority=MESSAGE_PRIORITY_HIGH content=Task id "${tid1}" finished with result:\nHere is a preview:\nCommand exited with code 0.\n\nCommand output:\nok\n</SYSTEM_MESSAGE>`,
+    });
+    // 2. finished(exit 1) 와 was canceled 모두 실패로 기록
+    rows.push(
+      { step_index: 5, type: "PLANNER_RESPONSE", content: "실행2", tool_calls: [{ name: "run_command", args: { CommandLine: "npm test" } }] },
+      { step_index: 6, type: "GENERIC", status: "RUNNING", content: `Tool is running as a background task with task id: ${tid2}` },
+      { step_index: 7, type: "SYSTEM_MESSAGE", source: "SYSTEM", status: "DONE", content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-02T01:00:20Z sender=${tid2} priority=MESSAGE_PRIORITY_HIGH content=Task id "${tid2}" finished with result:\nCommand exited with code 1.\n\nCommand output:\nFAIL\n</SYSTEM_MESSAGE>` },
+      { step_index: 8, type: "PLANNER_RESPONSE", content: "실행3", tool_calls: [{ name: "run_command", args: { CommandLine: "pytest" } }] },
+      { step_index: 9, type: "GENERIC", status: "RUNNING", content: `Tool is running as a background task with task id: ${tid3}` },
+      { step_index: 10, type: "SYSTEM_MESSAGE", source: "SYSTEM", status: "DONE", content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-02T01:00:30Z sender=${tid3} priority=MESSAGE_PRIORITY_HIGH content=Task id "${tid3}" was canceled with result:\ncanceled\n</SYSTEM_MESSAGE>` },
+    );
+    writeFileSync(tp, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+    const done = readTurnLedger(tp, repo);
+    assert.equal(done.verificationCommands.length, 1);
+    assert.equal(done.verificationCommands[0].stepIndex, 4);
+    assert.equal(done.lastVerifyStepIndex, 4);
+    assert.equal(done.failedCommands.length, 2);
+    assert.equal(done.turnVerifyFailures, 2);
+
+    // 3. 다음 턴에 도착한 이전 턴 task id 결과는 무시됨
+    rows.push(
+      { step_index: 11, type: "USER_INPUT", content: "새 턴" },
+      { step_index: 12, type: "PLANNER_RESPONSE", content: "실행4", tool_calls: [{ name: "run_command", args: { CommandLine: "go test ./..." } }] },
+      { step_index: 13, type: "GENERIC", status: "RUNNING", content: `Tool is running as a background task with task id: 11111111-1111-1111-1111-111111111111/task-1` },
+      { step_index: 14, type: "USER_INPUT", content: "그다음 턴" },
+      { step_index: 15, type: "SYSTEM_MESSAGE", source: "SYSTEM", status: "DONE", content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-02T01:01:00Z sender=11111111-1111-1111-1111-111111111111/task-1 priority=MESSAGE_PRIORITY_HIGH content=Task id "11111111-1111-1111-1111-111111111111/task-1" finished with result:\nCommand exited with code 0.\n</SYSTEM_MESSAGE>` },
+    );
+    writeFileSync(tp, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+    const nextTurn = readTurnLedger(tp, repo);
+    assert.equal(nextTurn.verificationCommands.length, 0);
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});
