@@ -4,7 +4,7 @@
 
 ## 1. Overview
 
-`hstack` v2.0 is a Korean-native governance plugin for Antigravity CLI and Claude Code. It verifies completion reports against actual file and command records, coordinates preflight review and independent audit, automates context offloading, and runs `ham-mode` planning and cross-host handoffs. The runtime consists of 18 modules totaling 3,259 lines under `scripts/` with zero external npm dependencies.
+`hstack` is a Korean-native governance plugin for Antigravity CLI and Claude Code. It verifies completion reports against actual file and command records, coordinates preflight review and independent audit, automates context offloading, and runs `ham-mode` planning and cross-host handoffs. The runtime under `scripts/` targets Node.js 18+ ESM with zero external npm dependencies.
 
 ## 2. Components
 

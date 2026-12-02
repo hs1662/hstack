@@ -1,4 +1,4 @@
-// 정예 행동 테스트 1: 한국어 가드, UI 라벨, 카나리아, ReDoS·예약어, 1회용 MCP 토큰, Fail-Closed Claude 디코더
+// 행동 테스트 1: 한국어 가드, UI 라벨, 카나리아, ReDoS·예약어, 1회용 MCP 토큰, Fail-Closed Claude 디코더
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -119,7 +119,7 @@ test("보안 불변식 3: Claude 트랜스크립트 origin.kind 검증·malforme
     writeFileSync(badTp, JSON.stringify(rows[0]) + "\n{broken json\n");
     assert.equal(parseClaudeTranscript(badTp).available, false);
 
-    // 3. P2-9: claudeDeny에서 invoke_subagent가 Agent로 치환됨
+    // 3. claudeDeny에서 invoke_subagent가 Agent로 치환됨
     const deny = claudeDeny("즉시 `invoke_subagent`로 `hstack-worker` 호출");
     assert.match(deny.hookSpecificOutput.permissionDecisionReason, /`Agent`/);
     assert.doesNotMatch(deny.hookSpecificOutput.permissionDecisionReason, /invoke_subagent/);

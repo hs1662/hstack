@@ -1,4 +1,4 @@
-// 정예 행동 테스트 3: 14건 적대적 결함 전수 회귀 테스트 (P1-1~4, P2-5~13, 심볼릭 링크 8종, 6,000개 파일 캡핑)
+// 행동 테스트 3: 자율 문맥 제어, 강제 위임, 공유 핸드오프, 심볼릭 링크 차단, 대량 파일 캡핑 회귀 테스트
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -30,7 +30,7 @@ function makeGitRepo(prefix) {
   return dir;
 }
 
-test("P1-4 & P2-5: shouldAutoOffloadTurn 단순 대화 26건 전원 false, 복합 코드 작업 25건 전원 true", () => {
+test("shouldAutoOffloadTurn 단순 대화 26건 전원 false, 복합 코드 작업 25건 전원 true", () => {
   const simple = [
     "안녕", "안녕하세요 오늘 build 상태 어때?", "git add가 뭐야?", "update 명령어가 뭐야",
     "fix가 무슨 뜻이야?", "리팩터링이 뭐야?", "What does refactor mean?", "what is a build?",
@@ -58,11 +58,11 @@ test("P1-4 & P2-5: shouldAutoOffloadTurn 단순 대화 26건 전원 false, 복�
   for (const p of work) assert.equal(shouldAutoOffloadTurn(p), true, `미탐: ${p}`);
 });
 
-test("P1-3 & P2-6 & P2-10: Claude 첫 Stop 기준선 고정, /compact 즉시 리셋, cacheRead=1 연속 판정", () => {
-  const repo = makeGitRepo("p1-3");
+test("Claude 첫 Stop 기준선 고정, /compact 즉시 리셋, cacheRead=1 연속 판정", () => {
+  const repo = makeGitRepo("ctx-baseline");
   const dataDir = join(repo, ".data");
   try {
-    const sid = "s-p1-3";
+    const sid = "s-ctx-baseline";
     const tp = join(repo, `${sid}.jsonl`);
     const rows = [
       { type: "user", sessionId: sid, message: { role: "user", content: "모듈 분석해줘" } },
@@ -76,7 +76,7 @@ test("P1-3 & P2-6 & P2-10: Claude 첫 Stop 기준선 고정, /compact 즉시 리
     assert.equal(s1.dynamicContextTokens, 132_000);
     assert.equal(s1.pollutionAlert, true);
 
-    // P2-6: /compact 경계 행 이후 선제 오프로딩 미주입
+    // /compact 경계 행 이후 선제 오프로딩 미주입
     rows.push({ type: "system", subtype: "compact_boundary", sessionId: sid, compactMetadata: { trigger: "manual", preTokens: 150_005, postTokens: 6_000 } });
     writeFileSync(tp, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
     const postCompact = handleClaude("UserPromptSubmit", {
@@ -85,7 +85,7 @@ test("P1-3 & P2-6 & P2-10: Claude 첫 Stop 기준선 고정, /compact 즉시 리
     }, { dataDir });
     assert.equal(String(postCompact?.hookSpecificOutput?.additionalContext ?? "").includes("[hstack:자율컨텍스트오프로딩]"), false);
 
-    // P2-10: cacheRead=0과 cacheRead=1에서 비캐시 125k 판정이 동일
+    // cacheRead=0과 cacheRead=1에서 비캐시 125k 판정이 동일
     const a = updateSessionPollutionState({ conversationId: "u0", inputTokens: 5, cacheCreationTokens: 125_000, cacheReadTokens: 0, dataDir });
     const b = updateSessionPollutionState({ conversationId: "u1", inputTokens: 5, cacheCreationTokens: 125_000, cacheReadTokens: 1, dataDir });
     assert.equal(a.pollutionAlert, true);
@@ -93,11 +93,11 @@ test("P1-3 & P2-6 & P2-10: Claude 첫 Stop 기준선 고정, /compact 즉시 리
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });
 
-test("P1-2 & P2-7 & P2-9: 강제 위임 재시도·sed -i·heredoc 지속 deny, Agent 치환, 체크포인트 실저장", () => {
-  const repo = makeGitRepo("p1-2");
+test("강제 위임 재시도·sed -i·heredoc 지속 deny, Agent 치환, 체크포인트 실저장", () => {
+  const repo = makeGitRepo("forced-delegation");
   const dataDir = join(repo, ".data");
   try {
-    const sid = "s-p1-2";
+    const sid = "s-forced-delegation";
     const tp = join(repo, `${sid}.jsonl`);
     const rows = [
       { type: "user", sessionId: sid, message: { role: "user", content: "테스트 고쳐줘" } },
@@ -111,7 +111,7 @@ test("P1-2 & P2-7 & P2-9: 강제 위임 재시도·sed -i·heredoc 지속 deny, 
       tool_name: "Bash", tool_input: { command: "npm test" }, tool_use_id: "t2", error: "Exit 1",
     }, { dataDir });
     assert.ok(String(adv?.hookSpecificOutput?.additionalContext ?? "").includes("[hstack:자가치유위임]"));
-    // P2-7: 스래싱 직후 auto-checkpoint.json 실존
+    // 스래싱 직후 auto-checkpoint.json 실존
     assert.ok(readAutoCheckpoint({ cwd: repo, gitRoot: repo, dataDir }));
 
     const edit1 = handleClaude("PreToolUse", { hook_event_name: "PreToolUse", session_id: sid, transcript_path: tp, cwd: repo, tool_name: "Edit", tool_use_id: "e1", tool_input: { file_path: join(repo, "src/app.mjs"), old_string: "1", new_string: "2" } }, { dataDir });
@@ -125,8 +125,8 @@ test("P1-2 & P2-7 & P2-9: 강제 위임 재시도·sed -i·heredoc 지속 deny, 
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });
 
-test("P2-8 & 심볼릭 링크 차단: 6,000개 미추적 파일도 200건 캡핑으로 256KB 미만 저장·읽기 성공", () => {
-  const repo = makeGitRepo("p2-8");
+test("대량 파일 캡핑 및 심볼릭 링크 차단: 1,500개 미추적 파일도 200건 캡핑으로 256KB 미만 저장·읽기 성공", () => {
+  const repo = makeGitRepo("dirty-cap");
   const dataDir = join(repo, ".data");
   try {
     const genDir = join(repo, "generated");
@@ -153,11 +153,11 @@ test("P2-8 & 심볼릭 링크 차단: 6,000개 미추적 파일도 200건 캡핑
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });
 
-test("P2-11: 자동 경로·MCP 출력과 scripts 전체에 '새 세션' 전가 문구 0건", () => {
-  const repo = makeGitRepo("p2-11");
+test("자동 경로·MCP 출력과 scripts 전체에 '새 세션' 전가 문구 0건", () => {
+  const repo = makeGitRepo("no-session-shift");
   const dataDir = join(repo, ".data");
   try {
-    const sid = "s-p2-11";
+    const sid = "s-no-session-shift";
     const en = "This is a long English response that drifts from Korean language rules for testing.";
     for (let i = 1; i <= 4; i++) recordLanguageCanaryTurn({ conversationId: sid, cwd: repo, dataDir, user: { stepIndex: i }, reply: { content: en } });
     const loaded = loadHandoffSnapshot({ cwd: repo, dataDir, gitLedger: readGitLedger(repo) });

@@ -21,7 +21,7 @@ function agyPluginDir(env = process.env) {
 }
 function syncDir(srcRoot, dstRoot) {
   ensureDir(dstRoot, 0o755);
-  // 구버전 잔여 스크립트·파일이 남지 않도록 동기화 대상 디렉터리를 깨끗이 교체
+  // 이전 잔여 스크립트·파일이 남지 않도록 동기화 대상 디렉터리를 깨끗이 교체
   for (const item of SYNC_ITEMS) {
     const src = join(srcRoot, item);
     const dst = join(dstRoot, item);

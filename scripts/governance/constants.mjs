@@ -168,7 +168,7 @@ export function computeUncachedInputTokens(usage) {
   return num(usage.input_tokens ?? usage.inputTokens ?? 0)
     + num(usage.cache_creation_tokens ?? usage.cache_creation_input_tokens ?? usage.cacheCreationTokens ?? 0);
 }
-// 호환 별칭 및 표준 정책 문구 (사용자 전가 "새 세션" 지시 0건)
+// 표준 정책 문구 (사용자 전가 "새 세션" 지시 0건)
 export const RISK_REASON_LABELS = Object.freeze({
   sensitive_path: "민감 경로 수정", large_diff: "대규모 변경", multi_file: "다중 파일 수정",
   destructive_edit: "안전장치·검사 약화 징후", standard: "일반 수정",

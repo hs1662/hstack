@@ -1,4 +1,4 @@
-// 정예 행동 테스트 4: HAM(plan/pin/converge/cross-audit/receipt)
+// 행동 테스트 4: HAM(plan/pin/converge/cross-audit/receipt)
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";

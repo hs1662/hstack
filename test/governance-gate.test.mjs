@@ -1,4 +1,4 @@
-// 정예 행동 테스트 2: 단일 정본 원장(P1-1), 완료 검증 게이트(R1~R9), 서킷브레이커, 잠금 회수
+// 행동 테스트 2: 단일 정본 원장, 완료 검증 게이트(R1~R9), 서킷브레이커, 잠금 회수
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -25,8 +25,8 @@ function makeGitRepo(prefix) {
   return dir;
 }
 
-test("P1-1: 단일 정본 원장이 턴 리셋 시 latestPlannerStepIndex를 null로 정확히 초기화", () => {
-  const repo = makeGitRepo("p1-1");
+test("단일 정본 원장이 턴 리셋 시 latestPlannerStepIndex를 null로 정확히 초기화", () => {
+  const repo = makeGitRepo("turn-reset");
   try {
     const tp = join(repo, "t.jsonl");
     const rows = [
@@ -201,7 +201,7 @@ test("FIFO 매칭 경계 회귀: 시스템 GENERIC 제외, 스텝 초기화, too
       { step_index: 2, type: "GENERIC", source: "SYSTEM", status: "DONE", content: "시스템 알림" },
       { step_index: 3, type: "GENERIC", source: "SYSTEM_SDK", status: "DONE", content: "SDK 알림" },
       // old1의 결과 없이 다음 PLANNER_RESPONSE 진입 -> pendingCalls 초기화로 verify_completion 매칭 오염 차단
-      { step_index: 4, type: "PLANNER_RESPONSE", content: "검증", tool_calls: [{ id: "v1", name: "mcp_hstack_gate_verify_completion", args: {} }] },
+      { step_index: 4, type: "PLANNER_RESPONSE", content: "검증", tool_calls: [{ id: "vc1", name: "mcp_hstack_gate_verify_completion", args: {} }] },
       { step_index: 5, type: "GENERIC", status: "DONE", content: "[완료 검증 통과]" },
       // 2. ev.toolName이 주어지면 FIFO 선두가 아니라 이름이 일치하는 항목만 소비, 없으면 meta = null
       { step_index: 6, type: "PLANNER_RESPONSE", content: "병렬", tool_calls: [

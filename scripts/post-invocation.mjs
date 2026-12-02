@@ -1,4 +1,4 @@
-// 계층 3 훅: PostInvocation (토큰 회계 + P1-3 기준선 + 언어 카나리아 + 실시간 스래싱 탐지 + P2-7 선저장 체크포인트)
+// 계층 3 훅: PostInvocation (토큰 회계 + 첫 플래너 기준선 + 언어 카나리아 + 실시간 스래싱 탐지 + 선저장 체크포인트)
 import { fileURLToPath } from "node:url";
 import { defaultDataDir, runHookCli } from "./core/io.mjs";
 import { analyzeField, isExplicitForeignRequest } from "./core/guard.mjs";
@@ -16,7 +16,7 @@ export function handlePostInvocation(rawInput, opts = {}) {
   const cfg = { ...DEFAULT_CONFIG, ...loadProjectConfig(input.cwd) };
   const ledger = input.transcriptPath ? readTurnLedger(input.transcriptPath, input.cwd) : null;
   let session = input.conversationId ? readSessionState(input.conversationId, dataDir) : null;
-  // 1. 단일 스냅샷 토큰 회계 갱신 (P1-3: firstContextTokens 기준선 전달)
+  // 1. 단일 스냅샷 토큰 회계 갱신 (firstContextTokens 기준선 전달)
   if (input.conversationId && ledger?.latestUsage) {
     session = updateSessionPollutionState(input.conversationId, ledger.latestUsage, {
       dataDir, config: cfg,
@@ -42,7 +42,7 @@ export function handlePostInvocation(rawInput, opts = {}) {
       }
     }
   }
-  // 3. 실시간 스래싱 감지 (P1-1: latestPlannerStepIndex 기반 중복 발동 방지 + P2-7 선저장 체크포인트)
+  // 3. 실시간 스래싱 감지 (latestPlannerStepIndex 기반 중복 발동 방지 + 선저장 체크포인트)
   if (input.conversationId && ledger?.available) {
     const thrash = evaluateThrashing({
       turnToolFailures: ledger.turnToolFailures,

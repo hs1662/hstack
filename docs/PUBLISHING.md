@@ -24,7 +24,7 @@ Dual-host Claude Code paths in `.claude-plugin/plugin.json` (`version: "2.0.0"`)
 - `.claude-plugin/agents/` (`hstack-auditor.md`, `hstack-challenger.md`, `hstack-worker.md`)
 - `skills/` (registered on Claude Code as `hstack:ham-mode`, `hstack:handoff`, `hstack:preflight`)
 
-Runtime modules under `scripts/` (18 modules, 3,259 lines total, zero external npm dependencies).
+Runtime modules under `scripts/` (Node.js 18+ ESM, zero external npm dependencies).
 
 | Layer | Count | Modules |
 | :--- | :--- | :--- |

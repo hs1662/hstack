@@ -1,4 +1,4 @@
-// 정예 행동 테스트 5: Setup/Doctor(D1~D11 + --live L1~L4)/Uninstall + Fault Injection(결함 주입) 티어
+// 행동 테스트 5: Setup/Doctor(D1~D11 + --live L1~L4)/Uninstall + Fault Injection(결함 주입) 티어
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";

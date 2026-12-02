@@ -207,7 +207,7 @@ function createEmptyLedger(cwd) {
     totalEvents: 0,
   };
 }
-// 단일 정본 스캐너: 전체 스캔과 턴 리셋이 동일한 불변식을 유지 (P1-1: latestPlannerStepIndex 항상 일치)
+// 단일 정본 스캐너: 전체 스캔과 턴 리셋이 동일한 불변식을 유지 (latestPlannerStepIndex 항상 일치)
 export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
   const base = createEmptyLedger(cwd);
   const loaded = loadTranscriptEvents(transcriptPath);
@@ -224,7 +224,7 @@ export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
     base.turnIndex++;
     base.lastUserStepIndex = stepIndex;
     base.lastUserPrompt = prompt;
-    base.latestPlannerStepIndex = null; // P1-1: 턴 리셋 시 반드시 null 초기화
+    base.latestPlannerStepIndex = null; // 턴 리셋 시 반드시 null 초기화
     base.lastPlannerReply = "";
     base.lastPlannerThinking = "";
     modified = new Set();
@@ -321,7 +321,7 @@ export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
         const eff = computeEffectiveContextTokens(ev.usage);
         const unc = computeUncachedInputTokens(ev.usage);
         if (eff > 0) {
-          if (base.firstContextTokens === null) base.firstContextTokens = eff; // P1-3: 세션 시작 첫 플래너 토큰 고정
+          if (base.firstContextTokens === null) base.firstContextTokens = eff; // 세션 시작 첫 플래너 토큰 고정
           base.latestUsage = ev.usage;
           base.latestEffectiveContextTokens = eff;
           base.latestUncachedInputTokens = unc;

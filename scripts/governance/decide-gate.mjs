@@ -59,7 +59,7 @@ export function classifyRisk({ modifiedFiles = [], diffStatLines = 0, customSens
     sensitiveHits, nonExemptFiles: nonExempt,
   };
 }
-// 완료 검증 게이트 핵심 판정기 (R1~R11, 계층 에스컬레이션, P2-7 실제 체크포인트 존재 여부 반영)
+// 완료 검증 게이트 핵심 판정기 (R1~R11, 계층 에스컬레이션, 실제 체크포인트 존재 여부 반영)
 export function decideVerificationGate({
   claim = {}, ledger = null, gitLedger = null, sessionState = null,
   config = DEFAULT_CONFIG, hasAutoCheckpoint = false, testInfra = null,
@@ -144,7 +144,7 @@ export function decideVerificationGate({
   const pollutionAlert = Boolean(sessionState?.pollutionAlert);
   const warnings = [];
   if (pollutionAlert) {
-    // P2-7: 실제 자동 체크포인트가 디스크에 저장되었는지 여부(hasAutoCheckpoint)에 따라 정확한 문구 선택
+    // 실제 자동 체크포인트가 디스크에 저장되었는지 여부(hasAutoCheckpoint)에 따라 정확한 문구 선택
     warnings.push(buildPollutionWarningLine(hasAutoCheckpoint));
   }
   const summary = passed

@@ -1,4 +1,4 @@
-// 계층 3 훅: PreToolUse 게이트 (P1-2 지속 강제 위임 + 셸 쓰기 차단, 서킷브레이커, 마커 위조 차단, 1회용 MCP 컨텍스트 주입)
+// 계층 3 훅: PreToolUse 게이트 (지속 강제 위임 + 셸 쓰기 차단, 서킷브레이커, 마커 위조 차단, 1회용 MCP 컨텍스트 주입)
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defaultDataDir, openNoFollowRead, runHookCli } from "./core/io.mjs";
@@ -91,7 +91,7 @@ export function handlePreToolGate(rawInput, opts = {}) {
   const ledger = input.transcriptPath ? readTurnLedger(input.transcriptPath, input.cwd) : null;
   const session = input.conversationId ? readSessionState(input.conversationId, dataDir) : null;
   const turnKey = ledger?.lastUserStepIndex ?? 0;
-  // 3. P1-2: 스래싱 강제 격리 위임 — 일회성 재시도 통과 구멍 제거 + 활성 격리 서브에이전트 호출(f5)만 면제
+  // 3. 스래싱 강제 격리 위임 — 활성 격리 서브에이전트 호출만 면제하고 쓰기·변이 셸 지속 차단
   const isClaudeSubagentCall = input.host === HOSTS.CLAUDE && Boolean(input.toolUseId)
     && ledger?.available && ledger.hasActiveSubagent && !ledger.seenToolUseIds.has(input.toolUseId);
   const delegationRequired = !isClaudeSubagentCall

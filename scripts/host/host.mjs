@@ -67,7 +67,7 @@ export function normalizeHookInput(raw, explicitHost = null) {
     raw: obj,
   };
 }
-// 호스트별 도구명 치환 (P2-9: PreToolUse deny, Stop reason, 추가 컨텍스트 전부 공통 적용)
+// 호스트별 도구명 치환 (PreToolUse deny, Stop reason, 추가 컨텍스트 전부 공통 적용)
 export function translateHostToolNames(text, host = HOSTS.ANTIGRAVITY) {
   if (typeof text !== "string" || !text || host !== HOSTS.CLAUDE) return text ?? "";
   return text

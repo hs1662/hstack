@@ -13,7 +13,7 @@ import {
   DEFAULT_CONFIG, HANDOFF_COPY, isReservedName, MARKERS,
 } from "./constants.mjs";
 import { readGitLedger, scanFirstContextTokens } from "./fact-ledger.mjs";
-const MAX_DIRTY_FILES_RECORDED = 200; // P2-8: 대량 미추적 파일 시 256KB 읽기 한도 초과 방지
+const MAX_DIRTY_FILES_RECORDED = 200; // 대량 미추적 파일 시 256KB 읽기 한도 초과 방지
 const AUTO_CKPT_NAME = "auto-checkpoint.json";
 const MAX_SNAPSHOTS = 20;
 function safeSessionFile(conversationId, dataDir) {
@@ -89,7 +89,7 @@ export function updateSessionPollutionState(arg1, usageArg, optsArg = {}) {
       prev.autoHandoffTurns = {};
       prev.thrashingHistory = [];
     } else if (baseline === null || baseline === undefined) {
-      // P1-3: 첫 관측 시 트랜스크립트의 세션 시작 첫 플래너 토큰이 있으면 그것을 기준선으로 고정
+      // 첫 관측 시 트랜스크립트의 세션 시작 첫 플래너 토큰이 있으면 그것을 기준선으로 고정
       baseline = (Number.isFinite(firstFromTranscript) && firstFromTranscript > 0)
         ? Math.min(firstFromTranscript, effective || firstFromTranscript)
         : (effective > 0 ? effective : null);
@@ -100,7 +100,7 @@ export function updateSessionPollutionState(arg1, usageArg, optsArg = {}) {
     const reasons = [];
     if (effective >= cfg.contextHardLimit) reasons.push(`hard_limit:${effective}>=${cfg.contextHardLimit}`);
     if (dynamic >= cfg.contextDynamicLimit) reasons.push(`dynamic_growth:${dynamic}>=${cfg.contextDynamicLimit}`);
-    // P2-10: cacheRead===0 조건 제거, 비캐시 입력 자체가 tokenLimit 이상이면 연속 판정
+    // 비캐시 입력 자체가 tokenLimit 이상이면 연속 판정
     if (uncached >= cfg.tokenLimit) reasons.push(`high_uncached:${uncached}>=${cfg.tokenLimit}`);
     if (Number(opts.failedExecutionsInTurn ?? 0) >= 4) reasons.push(`failed_executions:${opts.failedExecutionsInTurn}`);
     prev.effectiveContextTokens = effective;
@@ -162,7 +162,7 @@ export function recordShellTree(conversationId, entry, dataDir = defaultDataDir(
     return prev;
   }, dataDir);
 }
-// 200건 캡핑 기계 증거 + 자동 체크포인트 저장/읽기 (P2-7, P2-8, P2-11)
+// 200건 캡핑 기계 증거 + 자동 체크포인트 저장/읽기
 export function buildMachineEvidence({ cwd, gitLedger = null, ledger = null, sessionState = null } = {}) {
   const git = gitLedger ?? readGitLedger(cwd || process.cwd()), allDirty = Array.isArray(git.allDirtyFiles) ? git.allDirtyFiles : [];
   return {
@@ -223,7 +223,7 @@ export function formatAutoCheckpointSummary(rec) {
     : (Array.isArray(ev.dirtyFiles) ? ev.dirtyFiles.length : 0);
   return [br, dirtyCnt ? `변경 ${dirtyCnt}건` : ""].filter(Boolean).join(", ");
 }
-// 명시적 핸드오프 스냅샷 저장/불러오기/목록/핀/정리 (P2-11: "새 세션" 전가 문구 0건)
+// 명시적 핸드오프 스냅샷 저장/불러오기/목록/핀/정리 ("새 세션" 전가 문구 0건)
 function snapshotFile(dir, id) {
   if (isReservedName(id) || !/^[a-zA-Z0-9._-]{1,80}$/.test(id)) throw new Error(`잘못된 스냅샷 ID: ${id}`);
   return join(dir, id.endsWith(".json") ? id : `${id}.json`);

@@ -12,7 +12,7 @@ export function handleStop(rawInput, opts = {}) {
   const dataDir = opts.dataDir ?? defaultDataDir();
   const cfg = { ...DEFAULT_CONFIG, ...loadProjectConfig(input.cwd) };
   const ledger = input.transcriptPath ? readTurnLedger(input.transcriptPath, input.cwd) : null;
-  // 1. Stop 시점 최신 토큰 회계 갱신 (P1-3: firstContextTokens 전달) + 오염 시 자동 체크포인트 선저장
+  // 1. Stop 시점 최신 토큰 회계 갱신 (firstContextTokens 전달) + 오염 시 자동 체크포인트 선저장
   let session = input.conversationId ? readSessionState(input.conversationId, dataDir) : null;
   if (input.conversationId && ledger?.latestUsage) {
     session = updateSessionPollutionState(input.conversationId, ledger.latestUsage, {

@@ -1,4 +1,4 @@
-// 계층 3 훅: PreInvocation / UserPromptSubmit 라우터 (구문 의도 분류기 P1-4/P2-5, /compact 리셋 P2-6, 선저장 체크포인트 P2-7)
+// 계층 3 훅: PreInvocation / UserPromptSubmit 라우터 (구문 의도 분류기, /compact 리셋, 선저장 체크포인트)
 import { fileURLToPath } from "node:url";
 import { defaultDataDir, runHookCli } from "./core/io.mjs";
 import { agyContext, claudeContext, HOSTS, normalizeHookInput } from "./host/host.mjs";
@@ -13,7 +13,7 @@ import {
   saveAutoCheckpoint, updateSessionPollutionState,
 } from "./governance/handoff-store.mjs";
 import { detectHamTrigger } from "./ham/plan.mjs";
-// P1-4 & P2-5: 단순 대화·감사·설명·상태 질의(26건 전원 false)와 복합 코드 작업(25건 전원 true)을 정확히 구분하는 구문 의도 분류기
+// 단순 대화·감사·설명·상태 질의와 복합 코드 작업을 구분하는 구문 의도 분류기
 const PURE_GREETING_THANKS_RE = /^(?:안녕(?:하세요|하십니까)?|하이|헬로|hi|hello|hey|thanks?|thank you|thx|고마워|고맙습니다|감사(?:해|합니다)|수고|정리\s*고마워|좋아|알겠어|오케이|ok(?:ay)?)\b/i;
 const THANKS_PRAISE_RE = /(?:^|\s)(?:thanks|thank you|고마워|감사합니다|잘\s*됐네|looks\s+good)(?:\s|[.!?,]|$)/i;
 const INFO_QUERY_RE = /(?:가\s*뭐야|이\s*뭐야|가\s*뭐죠|이\s*뭐죠|무슨\s*뜻|어떻게\s*동작|설명해\s*줘|알려\s*줘|방법이\s*궁금|상태\s*어때|통과했어\?|뭐\s*하는지\s*설명|뭔지\s*알려|\bwhat\s+(?:does|is|are|'s)\b|\bexplain\s+how\b|\bhow\s+do\s+i\b|\bwhat's\s+the\s+difference\b)/i;
@@ -42,7 +42,7 @@ export function handlePreInvocation(rawInput, opts = {}) {
   }
   const parts = [];
   if (cfg.language === "ko") parts.push(ANCHOR_KO_THINKING);
-  // P2-6: 트랜스크립트 최신 유효 토큰을 세션 캐시보다 우선 적용하고 /compact 감지 시 즉시 리셋
+  // 트랜스크립트 최신 유효 토큰을 세션 캐시보다 우선 적용하고 /compact 감지 시 즉시 리셋
   let state = input.conversationId ? readSessionState(input.conversationId, dataDir) : null;
   if (input.transcriptPath && input.conversationId) {
     const latest = readLatestTranscriptContext(input.transcriptPath);
@@ -56,7 +56,7 @@ export function handlePreInvocation(rawInput, opts = {}) {
       }
     }
   }
-  // 선제 오프로딩 판정 + P2-7 실제 디스크 자동 체크포인트 선저장
+  // 선제 오프로딩 판정 + 실제 디스크 자동 체크포인트 선저장
   const warnLimit = Math.floor(cfg.contextHardLimit * (cfg.contextWarnRatio ?? 0.7));
   const eff = Number(state?.effectiveContextTokens ?? 0);
   const dyn = Number(state?.dynamicContextTokens ?? 0);

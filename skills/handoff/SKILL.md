@@ -5,7 +5,7 @@ description: 검증된 사실과 남은 작업을 기계 증거와 결합해 공
 
 # handoff
 
-의도적인 작업 중단이나 다른 에이전트(Antigravity, Claude Code, 외부 CLI, 격리 작업자)로의 작업 인계 시 검증된 사실과 작업 공간 기계 증거만 압축해 공유 정본(`~/.hstack/handoffs/<workspaceKey>`)에 저장하고 복원한다. 단일 세션 안 문맥 부하 대응은 훅이 `auto-checkpoint.json`으로 자동 처리하고, 이 스킬은 명시적 인계와 워크트리 간 공유에 쓴다. 같은 Git 저장소의 linked worktree는 메인 저장소 기준 `<workspaceKey>`를 공유하며 레거시 호스트 경로와 v1 키 스냅샷도 자동으로 읽기 폴백한다.
+의도적인 작업 중단이나 다른 에이전트(Antigravity, Claude Code, 외부 CLI, 격리 작업자)로의 작업 인계 시 검증된 사실과 작업 공간 기계 증거만 압축해 공유 정본(`~/.hstack/handoffs/<workspaceKey>`)에 저장하고 복원한다. 단일 세션 안 문맥 부하 대응은 훅이 `auto-checkpoint.json`으로 자동 처리하고, 이 스킬은 명시적 인계와 워크트리 간 공유에 쓴다. 같은 Git 저장소의 linked worktree는 메인 저장소 기준 `<workspaceKey>`를 공유한다.
 
 ## 언제 쓰는가
 
@@ -23,7 +23,7 @@ node <plugin>/scripts/mcp/server.mjs --cli handoff <save|load|list|pin|unpin|lis
 
 1. `save`(기본값)는 직접 읽거나 실행해 확인한 사실(`verified_facts`), 실패한 접근(`failed_approaches`), 남은 작업(`remaining_tasks`), 목표(`objective`), 열린 위험(`open_risks`)을 정리해 `manage_handoff`로 저장하고 스냅샷 식별자와 경고를 안내한다.
 2. `load [snapshot_id]`는 지정 식별자 또는 최신 스냅샷을 불러온다. `[작업 트리 변동 감지]` 경고가 나오면 변경 파일을 직접 다시 읽은 뒤 작업을 이어간다.
-3. `list`는 현재 작업 공간과 레거시 경로의 스냅샷 목록을 조회한다. `pin`과 `unpin`은 `pin_owner`로 보존을 지정하거나 해제하고, `list_pinned`는 보존 지정 스냅샷을 조회하며, `clear`는 보존 지정이 없는 스냅샷만 삭제한다.
+3. `list`는 현재 작업 공간의 스냅샷 목록을 조회한다. `pin`과 `unpin`은 `pin_owner`로 보존을 지정하거나 해제하고, `list_pinned`는 보존 지정 스냅샷을 조회하며, `clear`는 보존 지정이 없는 스냅샷만 삭제한다.
 4. `delegate`는 최신 스냅샷을 저장하거나 불러온 뒤 격리 작업자(`hstack-worker`)에게 압축된 인수인계서와 작업 범위만 넘기고, 작업이 끝나면 변경 파일과 검증 결과를 직접 확인한다.
 
 ## 멈추는 조건
