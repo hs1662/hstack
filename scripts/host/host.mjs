@@ -345,7 +345,10 @@ export function parseClaudeTranscript(transcriptPath) {
         if (match.call.name === "invoke_subagent" && typeof asyncId === "string" && asyncId) {
           asyncLaunches.set(asyncId, match.call.id);
         }
-        const isBgShell = match.call.name === "run_command" && match.call.args?.run_in_background === true;
+        const isBgShell = match.call.name === "run_command" && (
+          match.call.args?.run_in_background === true
+          || (typeof row?.toolUseResult?.backgroundTaskId === "string" && row.toolUseResult.backgroundTaskId.length > 0)
+        );
         if (isBgShell && !failed) bgShellLaunches.add(match.call.id);
         const ev = {
           type: "TOOL_RESULT", stepIndex, toolUseId: match.call.id, toolName: match.call.name,
@@ -367,7 +370,8 @@ export function parseClaudeTranscript(transcriptPath) {
           bgShellLaunches.delete(shellToolUseId);
           const summaryMatch = /<summary>([\s\S]*?)<\/summary>/.exec(content);
           const summary = (summaryMatch?.[1] ?? "").trim();
-          const passed = st === "completed" && /\bexit code\s+0\b/i.test(summary);
+          const exitMatch = /\(exit code (\d+)\)\s*$/.exec(summary);
+          const passed = st === "completed" && exitMatch?.[1] === "0";
           events.push({
             type: "TOOL_RESULT", stepIndex, toolUseId: shellToolUseId, toolName: "run_command",
             status: passed ? "DONE" : "ERROR", content: (summary || content).slice(0, MAX_TEXT_CHARS),
