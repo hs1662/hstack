@@ -7,7 +7,7 @@ import {
 import {
   ALL_HSTACK_MCP_TOOLS, computeEffectiveContextTokens, computeUncachedInputTokens,
   CONFIG_DIR_NAME, CONFIG_FILE_NAME, DEFAULT_CONFIG, isExemptDocOrAssetPath,
-  LEGACY_CONFIG_PATHS, MARKERS, READ_TOOL_NAMES, SHELL_TOOL_NAMES,
+  LEGACY_CONFIG_PATHS, MARKERS, READ_TOOL_NAMES, RESERVED_KEYS, SHELL_TOOL_NAMES,
   SUBAGENT_TOOL_NAMES, VERIFICATION_TOOL_NAMES, WRITE_TOOL_NAMES,
 } from "./constants.mjs";
 import {
@@ -105,6 +105,28 @@ export function detectTestInfrastructure(cwd = process.cwd()) {
     ],
   };
 }
+// Antigravity 이중 직렬화 도구 인자 1단계 언래핑 (예약어 키 제외)
+function unwrapArgs(args) {
+  if (!args || typeof args !== "object" || Array.isArray(args)) return {};
+  const out = {};
+  for (const [k, v] of Object.entries(args)) {
+    if (RESERVED_KEYS.has(k)) continue;
+    if (typeof v === "string" && v.length >= 2) {
+      const first = v[0], last = v[v.length - 1];
+      if ((first === "\"" && last === "\"") || (first === "[" && last === "]") || (first === "{" && last === "}")) {
+        const parsed = safeParseJson(v, null);
+        if (parsed !== null) {
+          out[k] = parsed;
+          continue;
+        }
+      }
+    }
+    out[k] = v;
+  }
+  return out;
+}
+const AGY_SUBAGENT_MSG_RE = /\[Message\][^\n]*?\bsender=([A-Za-z0-9-]{8,80})\b[^\n]*?\bcontent=([\s\S]*)$/;
+const AGY_CREATED_CONVID_RE = /"conversationId"\s*:\s*"([^"]+)"/;
 // Antigravity JSONL 트랜스크립트 정규화
 function parseAgyTranscript(transcriptPath) {
   if (!transcriptPath || !existsSync(transcriptPath)) return null;
@@ -132,7 +154,7 @@ function parseAgyTranscript(transcriptPath) {
       const toolCalls = Array.isArray(row.toolCalls ?? row.tool_calls)
         ? (row.toolCalls ?? row.tool_calls).map((tc) => ({
             id: tc.id ?? tc.toolUseId ?? "", name: normalizeToolName(tc.name ?? tc.toolName ?? ""),
-            args: tc.args ?? tc.arguments ?? tc.input ?? {},
+            args: unwrapArgs(tc.args ?? tc.arguments ?? tc.input ?? {}),
           })) : [];
       const u = row.usage ?? (row.input_tokens !== undefined || row.cache_read_tokens !== undefined || row.cache_creation_tokens !== undefined
         ? { input_tokens: row.input_tokens ?? 0, output_tokens: row.output_tokens ?? 0,
@@ -145,8 +167,15 @@ function parseAgyTranscript(transcriptPath) {
     } else if (type === "TOOL_CALL") {
       events.push({
         type: "TOOL_CALL", stepIndex, id: row.id ?? row.toolUseId ?? "",
-        name: normalizeToolName(row.name ?? row.toolName ?? ""), args: row.args ?? row.arguments ?? row.input ?? {},
+        name: normalizeToolName(row.name ?? row.toolName ?? ""), args: unwrapArgs(row.args ?? row.arguments ?? row.input ?? {}),
       });
+    } else if (type === "SYSTEM_MESSAGE" && row.source === "SYSTEM") {
+      const m = AGY_SUBAGENT_MSG_RE.exec(String(row.content ?? ""));
+      if (m) {
+        const senderId = m[1];
+        const content = m[2].replace(/\s*<\/SYSTEM_MESSAGE>\s*$/, "");
+        events.push({ type: "SUBAGENT_MESSAGE", stepIndex, senderId, content });
+      }
     } else if (type === "TOOL_RESULT" || type === "GENERIC") {
       if (type === "GENERIC" && (row.source === "SYSTEM" || row.source === "SYSTEM_SDK")) continue;
       events.push({
@@ -197,6 +226,7 @@ export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
   base.totalEvents = loaded.events.length;
   const gitRoot = resolveGitRootFast(cwd) || resolve(cwd);
   const callById = new Map();
+  const subagentLaunches = new Map();
   let pendingCalls = [];
   let modified = new Set(), inspected = new Set();
   const resetTurn = (stepIndex, prompt) => {
@@ -234,6 +264,22 @@ export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
     /(?:^|:)hstack-auditor$/i.test(subType) || subPrompt.includes(MARKERS.SUBAGENT_AUDIT);
   const isPreflightSubagent = (subType, subPrompt) =>
     /(?:^|:)hstack-challenger$/i.test(subType) || subPrompt.includes(MARKERS.SUBAGENT_PREFLIGHT) || subPrompt.includes(MARKERS.SUBAGENT_AUTO_PREFLIGHT);
+  const applySubagentOutcome = (subType, subPrompt, out, failed, strictRole = false) => {
+    const canAudit = strictRole ? isAuditSubagent(subType, subPrompt) : (isAuditSubagent(subType, subPrompt) || (!subType && !subPrompt));
+    const canPreflight = strictRole ? isPreflightSubagent(subType, subPrompt) : (isPreflightSubagent(subType, subPrompt) || (!subType && !subPrompt));
+    if (canAudit) {
+      if (out.includes(MARKERS.AUDIT_VERDICT_PASS)) base.auditVerdict = "pass";
+      else if (out.includes(MARKERS.AUDIT_VERDICT_FAIL)) base.auditVerdict = "fail";
+    }
+    if (canPreflight) {
+      if (out.includes(MARKERS.PREFLIGHT_VERDICT_PASS)) base.preflightVerdict = "pass";
+      else if (out.includes(MARKERS.PREFLIGHT_VERDICT_CONDITIONAL)) base.preflightVerdict = "conditional";
+      else if (out.includes(MARKERS.PREFLIGHT_VERDICT_REJECT)) base.preflightVerdict = "reject";
+    }
+    if (!failed && isWorkerSubagent(subType, subPrompt)) {
+      base.turnWorkerCompleted = true;
+    }
+  };
   const recordToolCall = (tc, stepIndex) => {
     const name = normalizeToolName(tc.name);
     const args = tc.args ?? {};
@@ -344,16 +390,21 @@ export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
         if (resolvedId) base.activeSubagentCallIds.delete(resolvedId);
         const subType = findSubagentType(meta?.args);
         const subPrompt = findSubagentPrompt(meta?.args);
-        if (out.includes(MARKERS.AUDIT_VERDICT_PASS)) base.auditVerdict = "pass";
-        else if (out.includes(MARKERS.AUDIT_VERDICT_FAIL)) base.auditVerdict = "fail";
-        if (out.includes(MARKERS.PREFLIGHT_VERDICT_PASS)) base.preflightVerdict = "pass";
-        else if (out.includes(MARKERS.PREFLIGHT_VERDICT_CONDITIONAL)) base.preflightVerdict = "conditional";
-        else if (out.includes(MARKERS.PREFLIGHT_VERDICT_REJECT)) base.preflightVerdict = "reject";
-        if (!failed && isWorkerSubagent(subType, subPrompt)) {
-          base.turnWorkerCompleted = true;
+        const convMatch = !failed && out.includes("Created the following subagent") ? AGY_CREATED_CONVID_RE.exec(out) : null;
+        if (convMatch) {
+          subagentLaunches.set(convMatch[1], { subType, subPrompt, turnIndex: base.turnIndex });
+        } else {
+          applySubagentOutcome(subType, subPrompt, out, failed, false);
         }
       } else if (toolName === "ask_question" && !failed && out.trim()) {
         base.userVoteObserved = true;
+      }
+      continue;
+    }
+    if (ev.type === "SUBAGENT_MESSAGE") {
+      const launch = subagentLaunches.get(ev.senderId);
+      if (launch && launch.turnIndex === base.turnIndex) {
+        applySubagentOutcome(launch.subType, launch.subPrompt, String(ev.content ?? ""), false, true);
       }
     }
   }
