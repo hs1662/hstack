@@ -256,36 +256,6 @@ test("Git worktree 공통 workspaceKey: 메인 저장소와 linked worktree 간 
   }
 });
 
-test("v1 레거시 호환: 12자 workspaceKey 폴더 및 gitBranch/gitHead 필드 로드", () => {
-  const repo = makeGitRepo("v1-compat");
-  const fakeHome = mkdtempSync(join(tmpdir(), "hstack-v1-home-"));
-  const savedEnv = { HOME: process.env.HOME, HSTACK_DATA_DIR: process.env.HSTACK_DATA_DIR, PLUGIN_DATA: process.env.PLUGIN_DATA };
-  try {
-    delete process.env.HSTACK_DATA_DIR;
-    delete process.env.PLUGIN_DATA;
-    process.env.HOME = fakeHome;
-    const wk12 = computeWorkspaceKey(repo).slice(0, 12);
-    const legacyDir = join(fakeHome, ".gemini", "antigravity-cli", "plugin-data", "hstack", "handoffs", wk12);
-    mkdirSync(legacyDir, { recursive: true });
-    writeFileSync(join(legacyDir, "hs-v1-legacy.json"), JSON.stringify({
-      schemaVersion: 1, snapshotId: "hs-v1-legacy", savedAt: "2026-01-01T00:00:00.000Z",
-      objective: "v1 레거시 작업 복원", verifiedFacts: ["구버전 팩트"],
-      machineEvidence: { gitBranch: "legacy-branch", gitHead: "deadbeef", dirtyFiles: [] },
-    }));
-    const loaded = loadHandoffSnapshot({ cwd: repo, snapshotId: "hs-v1-legacy" });
-    assert.equal(loaded.ok, true);
-    assert.match(loaded.formattedText, /브랜치\/HEAD: legacy-branch@deadbeef/);
-    assert.match(loaded.formattedText, /v1 레거시 작업 복원/);
-  } finally {
-    for (const [k, v] of Object.entries(savedEnv)) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-    rmSync(repo, { recursive: true, force: true });
-    rmSync(fakeHome, { recursive: true, force: true });
-  }
-});
-
 test("직접 Handoff CLI 모드, 네임스페이스 슬래시 트리거, Claude 도구명 확장 치환", () => {
   const repo = makeGitRepo("cli-mode");
   const dataDir = join(repo, ".cli-data");

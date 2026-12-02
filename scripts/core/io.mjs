@@ -3,9 +3,9 @@ import { execFileSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   closeSync, constants as fsConst, existsSync, fstatSync, lstatSync, mkdirSync,
-  openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync,
+  openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync,
 } from "node:fs";
-import { homedir, hostname, tmpdir } from "node:os";
+import { homedir, hostname } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { DATA_DIR_ENV, RESERVED_KEYS } from "../governance/constants.mjs";
 export const MAX_JSON_BYTES = 256 * 1024;
@@ -44,12 +44,6 @@ export const isIsolatedHandoffEnv = (explicitDataDir = null, env = process.env) 
 export function resolveSharedHandoffBaseDir(explicitDataDir = null, env = process.env) {
   const iso = resolvePinnedHandoffRoot(explicitDataDir, env);
   return iso ? join(iso, "handoffs") : join(resolve(env.HOME?.trim() || homedir()), ".hstack", "handoffs");
-}
-export function legacyHandoffSearchRoots(env = process.env) {
-  const home = env.HOME?.trim() || homedir(), canonical = resolveSharedHandoffBaseDir(null, env);
-  const cands = [join(home, ".gemini", "antigravity-cli", "plugin-data", "hstack", "handoffs")], claudeData = join(resolveClaudeConfigDir(env), "plugins", "data");
-  try { if (existsSync(claudeData) && !isSymlink(claudeData)) for (const d of readdirSync(claudeData)) { const sub = join(claudeData, d); if (!isSymlink(sub)) cands.push(join(sub, "handoffs")); } } catch {}
-  return [...new Set(cands.map((p) => resolve(p)))].filter((p) => { if (p === canonical || isSymlink(p)) return false; try { return lstatSync(p).isDirectory(); } catch { return false; } });
 }
 export function resolveClaudeConfigDir(env = process.env) {
   return resolve(env.CLAUDE_CONFIG_DIR?.trim() || join(env.HOME?.trim() || homedir(), ".claude"));
@@ -300,7 +294,4 @@ export function runHookCli(handler, opts = {}) {
     }
     process.stdout.write("{}");
   }
-}
-export function makeTempPath(prefix = "hstack-") {
-  return join(tmpdir(), `${prefix}${randomBytes(6).toString("hex")}`);
 }

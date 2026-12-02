@@ -13,7 +13,7 @@ description: 프롬프트 한 마디로 쿼크를 세우고 티어에 따라 구
 
 ## 호출법
 
-슬래시 명령 `/ham-mode`, `/hstack:ham-mode` 또는 자연어 `ham으로 해`로 시작한다. Antigravity는 `mcp_hstack_gate_ham_plan`과 `invoke_subagent`(`hstack-worker`), Claude Code는 `mcp__plugin_hstack_gate__ham_plan`과 `Agent`(`hstack-worker`)를 쓴다. `ham_plan`을 호출한 턴은 강제 위임 차단에서 면제되고 PostInvocation 훅이 `[HSTACK-RECEIPT v1]` 줄을 남긴다.
+슬래시 명령 `/ham-mode`, `/hstack:ham-mode` 또는 자연어 `ham으로 해`로 시작한다. Antigravity는 `mcp_hstack_gate_ham_plan`과 `invoke_subagent`(`hstack-worker`), Claude Code는 `mcp__plugin_hstack_gate__ham_plan`과 `Agent`(`hstack-worker`)를 쓴다. `ham_plan`을 호출한 턴은 강제 위임 차단에서 면제되고 PostInvocation 훅이 `[HSTACK-RECEIPT]` 줄을 남긴다.
 
 ## 절차
 

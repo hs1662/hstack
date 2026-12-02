@@ -1,4 +1,4 @@
-// 계층 4 HAM: 트리거 감지, Quark 검증, 티어 결정(T1/T2/T3), plan/pin/converge 상태 머신, HSTACK-RECEIPT v1
+// 계층 4 HAM: 트리거 감지, Quark 검증, 티어 결정(T1/T2/T3), plan/pin/converge 상태 머신, HSTACK-RECEIPT
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync } from "node:fs";
 import { join, posix, resolve } from "node:path";
@@ -182,6 +182,6 @@ export function computeTurnReceipt({ ledger = null, cwd = process.cwd(), dataDir
   const state = existsSync(stateFile) ? readJsonSafe(stateFile, null) : null;
   if (!state?.activePlan) return null;
   const verdict = ledger?.lastGatePassed ? "LANDED" : (ledger?.turnToolFailures > 0 ? "REPAIR_NEEDED" : "IN_PROGRESS");
-  const line = `[HSTACK-RECEIPT v1] run=${state.activePlan.runId} tier=${state.activePlan.tier} verdict=${verdict} units=${state.activePlan.quark.units.length}`;
-  return { version: 1, runId: state.activePlan.runId, tier: state.activePlan.tier, verdict, line };
+  const line = `[HSTACK-RECEIPT] run=${state.activePlan.runId} tier=${state.activePlan.tier} verdict=${verdict} units=${state.activePlan.quark.units.length}`;
+  return { runId: state.activePlan.runId, tier: state.activePlan.tier, verdict, line };
 }

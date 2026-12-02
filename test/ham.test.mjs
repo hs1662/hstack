@@ -80,8 +80,8 @@ test("HAM 트리거, Quark 검증(순환·writeScope 충돌·oracleScope 필수)
     writeFileSync(join(repo, "src/outside.mjs"), "export const z = 1;\n");
     assert.equal(runCrossAudit({ cwd: repo, dataDir }).ok, false);
 
-    // HSTACK-RECEIPT v1 생성
+    // HSTACK-RECEIPT 생성
     const rc = computeTurnReceipt({ ledger: { lastGatePassed: true }, cwd: repo, dataDir });
-    assert.match(rc.line, /^\[HSTACK-RECEIPT v1\]/);
+    assert.match(rc.line, /^\[HSTACK-RECEIPT\]/);
   } finally { rmSync(repo, { recursive: true, force: true }); rmSync(dataDir, { recursive: true, force: true }); }
 });

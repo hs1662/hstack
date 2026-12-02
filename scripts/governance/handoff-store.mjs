@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readdirSync, rmSync, unlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
-  computeWorkspaceKey, defaultDataDir, ensureDir, isIsolatedHandoffEnv, isSymlink, legacyHandoffSearchRoots,
+  computeWorkspaceKey, defaultDataDir, ensureDir, isSymlink,
   readJsonSafe, resolveGitRootFast, resolveSharedHandoffBaseDir, sha256, withFileLock, writeJsonAtomic,
 } from "../core/io.mjs";
 export { computeWorkspaceKey };
@@ -33,16 +33,8 @@ function workspaceHandoffDir(cwd, gitRoot, dataDir = null, create = true) {
   }
   return { wk, dir, lock, unsafeSymlink: false };
 }
-function candidateHandoffDirs(wk, primaryDir, dataDir = null) {
-  const roots = [join(primaryDir, ".."), ...(isIsolatedHandoffEnv(dataDir) ? [] : legacyHandoffSearchRoots())], out = [];
-  for (const r of roots) {
-    if (isSymlink(r)) continue;
-    for (const key of [wk, wk.slice(0, 12)]) {
-      const d = join(r, key);
-      if (!out.includes(d) && existsSync(d) && !isSymlink(d)) out.push(d);
-    }
-  }
-  return out;
+function candidateHandoffDirs(primaryDir) {
+  return existsSync(primaryDir) && !isSymlink(primaryDir) ? [primaryDir] : [];
 }
 const detectProducerHost = (host) => host || process.env.HSTACK_HOST || (process.env.CLAUDE_PLUGIN_ROOT ? "claude" : "antigravity");
 export function readSessionState(conversationId, dataDir = defaultDataDir()) {
@@ -212,12 +204,12 @@ export function readAutoCheckpoint({ cwd, gitRoot = null, dataDir = null } = {})
     const resolvedRoot = gitRoot || resolveGitRootFast(cwd || process.cwd()) || resolve(cwd || process.cwd());
     const { wk, dir, lock, unsafeSymlink } = workspaceHandoffDir(cwd || resolvedRoot, resolvedRoot, dataDir, false);
     if (unsafeSymlink || isSymlink(lock)) return null;
-    for (const candDir of candidateHandoffDirs(wk, dir, dataDir)) {
+    for (const candDir of candidateHandoffDirs(dir)) {
       const file = join(candDir, AUTO_CKPT_NAME);
       if (!existsSync(file) || isSymlink(file)) continue;
       const rec = readJsonSafe(file, null);
       if (!rec || typeof rec !== "object" || Array.isArray(rec)) continue;
-      if (rec.workspaceKey && rec.workspaceKey !== wk && rec.workspaceKey !== wk.slice(0, 12)) continue;
+      if (rec.workspaceKey && rec.workspaceKey !== wk) continue;
       return rec;
     }
     return null;
@@ -271,10 +263,10 @@ export function saveHandoffSnapshot({
 }
 export function listHandoffSnapshots({ cwd, gitRoot = null, dataDir = null, pinnedOnly = false } = {}) {
   const resolvedRoot = gitRoot || resolveGitRootFast(cwd || process.cwd()) || resolve(cwd || process.cwd());
-  const { wk, dir, unsafeSymlink } = workspaceHandoffDir(cwd || resolvedRoot, resolvedRoot, dataDir, false);
+  const { dir, unsafeSymlink } = workspaceHandoffDir(cwd || resolvedRoot, resolvedRoot, dataDir, false);
   if (unsafeSymlink) return { ok: true, snapshots: [] };
   const seen = new Set(), items = [];
-  for (const candDir of candidateHandoffDirs(wk, dir, dataDir)) {
+  for (const candDir of candidateHandoffDirs(dir)) {
     for (const name of readdirSync(candDir)) {
       if (!name.endsWith(".json") || name === "latest.json") continue;
       const fp = join(candDir, name);
@@ -297,8 +289,8 @@ export function listHandoffSnapshots({ cwd, gitRoot = null, dataDir = null, pinn
 }
 export function loadHandoffSnapshot({ cwd, gitRoot = null, snapshotId = "", gitLedger = null, dataDir = null } = {}) {
   const resolvedRoot = gitRoot || resolveGitRootFast(cwd || process.cwd()) || resolve(cwd || process.cwd());
-  const { wk, dir, unsafeSymlink } = workspaceHandoffDir(cwd || resolvedRoot, resolvedRoot, dataDir, false);
-  const dirs = unsafeSymlink ? [] : candidateHandoffDirs(wk, dir, dataDir);
+  const { dir, unsafeSymlink } = workspaceHandoffDir(cwd || resolvedRoot, resolvedRoot, dataDir, false);
+  const dirs = unsafeSymlink ? [] : candidateHandoffDirs(dir);
   if (dirs.length === 0) return { ok: false, error: "저장된 인수인계 스냅샷이 없습니다." };
   let targetId = snapshotId;
   if (!targetId) {
@@ -318,7 +310,7 @@ export function loadHandoffSnapshot({ cwd, gitRoot = null, snapshotId = "", gitL
   const git = gitLedger ?? readGitLedger(resolvedRoot), ev = rec.machineEvidence && typeof rec.machineEvidence === "object" ? rec.machineEvidence : {};
   const arrOf = (v) => (Array.isArray(v) ? v.filter((x) => x !== null && x !== undefined).map(String) : []);
   const dirtyFiles = arrOf(ev.dirtyFiles), curDirty = arrOf(git.allDirtyFiles), failed = arrOf(rec.failedApproaches);
-  const evBranch = ev.branch || ev.gitBranch || "", evHead = ev.head || ev.gitHead || "";
+  const evBranch = ev.branch || "", evHead = ev.head || "";
   const headDrift = Boolean(evHead && git.head && evHead !== git.head);
   const treeDrift = headDrift || curDirty.length !== dirtyFiles.length || curDirty.some((f) => !dirtyFiles.includes(f));
   const lines = [

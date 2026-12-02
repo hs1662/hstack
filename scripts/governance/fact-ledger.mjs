@@ -7,7 +7,7 @@ import {
 import {
   ALL_HSTACK_MCP_TOOLS, computeEffectiveContextTokens, computeUncachedInputTokens,
   CONFIG_DIR_NAME, CONFIG_FILE_NAME, DEFAULT_CONFIG, isExemptDocOrAssetPath,
-  LEGACY_CONFIG_PATHS, MARKERS, READ_TOOL_NAMES, RESERVED_KEYS, SHELL_TOOL_NAMES,
+  MARKERS, READ_TOOL_NAMES, RESERVED_KEYS, SHELL_TOOL_NAMES,
   SUBAGENT_TOOL_NAMES, VERIFICATION_TOOL_NAMES, WRITE_TOOL_NAMES,
 } from "./constants.mjs";
 import {
@@ -38,14 +38,9 @@ export function isStrictlyReadOnlyShell(cmd) {
 }
 export function loadProjectConfig(cwd = process.cwd()) {
   const root = resolveGitRootFast(cwd) || resolve(cwd);
-  const candidates = [
-    join(root, CONFIG_DIR_NAME, CONFIG_FILE_NAME),
-    ...LEGACY_CONFIG_PATHS.map((p) => join(root, p)),
-  ];
-  for (const p of candidates) {
-    const raw = readJsonSafe(p, null);
-    if (raw && typeof raw === "object") return { ...DEFAULT_CONFIG, ...raw, _configPath: p };
-  }
+  const configPath = join(root, CONFIG_DIR_NAME, CONFIG_FILE_NAME);
+  const raw = readJsonSafe(configPath, null);
+  if (raw && typeof raw === "object") return { ...DEFAULT_CONFIG, ...raw, _configPath: configPath };
   return { ...DEFAULT_CONFIG, _configPath: null };
 }
 export function readGitLedger(cwd = process.cwd()) {
@@ -84,10 +79,6 @@ export function readGitLedger(cwd = process.cwd()) {
     head: hd.ok ? hd.stdout.trim() : "", modifiedFiles: modified, untrackedFiles: untracked,
     allDirtyFiles, diffStatLines,
   };
-}
-export function snapshotWorkingTree(cwd = process.cwd()) {
-  const git = readGitLedger(cwd);
-  return { gitRoot: git.gitRoot, files: git.allDirtyFiles, head: git.head, branch: git.branch };
 }
 export function detectTestInfrastructure(cwd = process.cwd()) {
   const root = resolveGitRootFast(cwd) || resolve(cwd);
@@ -263,7 +254,7 @@ export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
   const isAuditSubagent = (subType, subPrompt) =>
     /(?:^|:)hstack-auditor$/i.test(subType) || subPrompt.includes(MARKERS.SUBAGENT_AUDIT);
   const isPreflightSubagent = (subType, subPrompt) =>
-    /(?:^|:)hstack-challenger$/i.test(subType) || subPrompt.includes(MARKERS.SUBAGENT_PREFLIGHT) || subPrompt.includes(MARKERS.SUBAGENT_AUTO_PREFLIGHT);
+    /(?:^|:)hstack-challenger$/i.test(subType) || subPrompt.includes(MARKERS.SUBAGENT_PREFLIGHT);
   const applySubagentOutcome = (subType, subPrompt, out, failed, strictRole = false) => {
     const canAudit = strictRole ? isAuditSubagent(subType, subPrompt) : (isAuditSubagent(subType, subPrompt) || (!subType && !subPrompt));
     const canPreflight = strictRole ? isPreflightSubagent(subType, subPrompt) : (isPreflightSubagent(subType, subPrompt) || (!subType && !subPrompt));

@@ -369,12 +369,6 @@ export function parseClaudeTranscript(transcriptPath) {
   if (malformed) return { available: false, events: [] };
   return { available: hasHeader, events: events.filter((e) => !e.ambiguous) };
 }
-export function isClaudeTranscriptFile(transcriptPath) {
-  return parseClaudeTranscript(transcriptPath) !== null;
-}
-export function loadClaudeTranscript(transcriptPath) {
-  return parseClaudeTranscript(transcriptPath);
-}
 export function findSubagentType(args = {}) {
   return String(args?.TypeName ?? args?.subagent_type ?? args?.typeName ?? "").trim();
 }

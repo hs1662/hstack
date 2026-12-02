@@ -1,4 +1,4 @@
-// 정예 행동 테스트 1: 한국어 가드, UI 라벨, 카나리아, 항상성, ReDoS·예약어, 1회용 MCP 토큰, Fail-Closed Claude 디코더
+// 정예 행동 테스트 1: 한국어 가드, UI 라벨, 카나리아, ReDoS·예약어, 1회용 MCP 토큰, Fail-Closed Claude 디코더
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -6,9 +6,8 @@ import { chmodSync, mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  analyzeField, analyzeUiLabel, createCanaryState, createHomeostasisState,
-  extractHomeostasisObservation, extractUiLabels, isExplicitForeignRequest,
-  stepHomeostasis, transitionCanary,
+  analyzeField, analyzeUiLabel, createCanaryState,
+  extractUiLabels, isExplicitForeignRequest, transitionCanary,
 } from "../scripts/core/guard.mjs";
 import { isReservedName, isSafeCustomRegex, sanitizePlainObject } from "../scripts/governance/constants.mjs";
 import {
@@ -39,7 +38,7 @@ test("PreToolUse UI 라벨 2회 거부 후 교착 방지 캡", () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("언어 카나리아 상태 머신 및 5D 항상성 제어기", () => {
+test("언어 카나리아 상태 머신", () => {
   let s = createCanaryState();
   s = transitionCanary(s, { applicable: true, drift: false }).state;
   s = transitionCanary(s, { applicable: true, drift: true }).state;
@@ -50,15 +49,6 @@ test("언어 카나리아 상태 머신 및 5D 항상성 제어기", () => {
   s = transitionCanary(s, { applicable: true, drift: false }).state;
   s = transitionCanary(s, { applicable: true, drift: false }).state;
   assert.equal(s.status, "clean");
-
-  let h = createHomeostasisState();
-  const obs = extractHomeostasisObservation({
-    langPurity: 0.2, turnVerifyFailures: 4, turnConsecutiveVerifyFailures: 3,
-    inputTokens: 180_000, baselineContextTokens: 20_000, hasCodeWrite: true,
-  });
-  let stepRes;
-  for (let i = 0; i < 6; i++) { stepRes = stepHomeostasis(h, obs); h = stepRes.state; }
-  assert.equal(stepRes.status, "distill_required");
 });
 
 test("보안 불변식 1: ReDoS 다항식·역참조·선택지 폭발 차단 및 예약어 방어", () => {

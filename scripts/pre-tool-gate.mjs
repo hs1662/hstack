@@ -19,7 +19,7 @@ import {
 } from "./governance/handoff-store.mjs";
 import { detectDestructiveEdit, isSensitivePath } from "./governance/decide-gate.mjs";
 const SUBAGENT_MARKERS_TO_GUARD = [
-  MARKERS.SUBAGENT_AUDIT, MARKERS.SUBAGENT_PREFLIGHT, MARKERS.SUBAGENT_AUTO_PREFLIGHT, MARKERS.SUBAGENT_WORKER,
+  MARKERS.SUBAGENT_AUDIT, MARKERS.SUBAGENT_PREFLIGHT, MARKERS.SUBAGENT_WORKER,
 ];
 function extractWriteTargets(toolName, args, cwd) {
   const items = [];

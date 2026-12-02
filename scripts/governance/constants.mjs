@@ -2,7 +2,6 @@
 export const DATA_DIR_ENV = "HSTACK_DATA_DIR";
 export const CONFIG_DIR_NAME = ".hstack";
 export const CONFIG_FILE_NAME = "config.json";
-export const LEGACY_CONFIG_PATHS = [".hstack-gate.json", ".hstack-guard.json"];
 export const DEFAULT_CONFIG = Object.freeze({
   auditMode: "auto", language: "ko",
   tokenLimit: 120_000, contextHardLimit: 200_000, contextDynamicLimit: 100_000, contextWarnRatio: 0.7,
@@ -12,7 +11,6 @@ export const DEFAULT_CONFIG = Object.freeze({
 export const MARKERS = Object.freeze({
   SUBAGENT_AUDIT: "[hstack:독립감사]",
   SUBAGENT_PREFLIGHT: "[hstack:사전검토]",
-  SUBAGENT_AUTO_PREFLIGHT: "[hstack:자동사전검토]",
   SUBAGENT_WORKER: "[hstack:격리작업]",
   AUTO_OFFLOAD: "[hstack:자율컨텍스트오프로딩]",
   FORCED_DELEGATION: "[hstack:강제격리위임]",
@@ -25,14 +23,9 @@ export const MARKERS = Object.freeze({
   AUDIT_VERDICT_FAIL: "[감사 판정: 반려]",
   HAM_ACTIVE: "[hstack:ham]",
 });
-export const AUTO_PREFLIGHT_MARKER = MARKERS.SUBAGENT_AUTO_PREFLIGHT;
-export const AUDIT_MARKER = MARKERS.SUBAGENT_AUDIT;
-export const WORKER_MARKER = MARKERS.SUBAGENT_WORKER;
-export const PREFLIGHT_PASS_VERDICTS = [MARKERS.PREFLIGHT_VERDICT_PASS, MARKERS.PREFLIGHT_VERDICT_CONDITIONAL];
 export const VERIFICATION_TOOL_NAMES = new Set([
   "mcp_hstack_gate_verify_completion", "mcp__plugin_hstack_gate__verify_completion", "verify_completion",
 ]);
-export const MCP_VERIFICATION_TOOL_NAMES = VERIFICATION_TOOL_NAMES;
 export const HANDOFF_TOOL_NAMES = new Set([
   "mcp_hstack_gate_manage_handoff", "mcp__plugin_hstack_gate__manage_handoff", "manage_handoff",
 ]);
@@ -179,10 +172,6 @@ export function computeUncachedInputTokens(usage) {
 export const RISK_REASON_LABELS = Object.freeze({
   sensitive_path: "민감 경로 수정", large_diff: "대규모 변경", multi_file: "다중 파일 수정",
   destructive_edit: "안전장치·검사 약화 징후", standard: "일반 수정",
-});
-export const REGISTER_COPY = Object.freeze({
-  ko: { anchor: "이 턴의 추론, 진행 단계, 도구 요약, 최종 응답은 모두 자연스러운 한국어로 유지하세요." },
-  neutral: { anchor: "Keep reasoning, step labels, and responses consistent with the configured language." },
 });
 export const HANDOFF_COPY = Object.freeze({
   saved: (id) => `인수인계 스냅샷(${id})을 저장했습니다. 현재 세션의 격리 작업자(hstack-worker)에게 위임할 때 그대로 전달하세요.`,
