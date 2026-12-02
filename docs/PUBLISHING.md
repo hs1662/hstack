@@ -34,6 +34,14 @@ Runtime modules under `scripts/` (Node.js 18+ ESM, zero external npm dependencie
 | Hooks and MCP | 6 | `scripts/prompt-router.mjs`, `scripts/pre-tool-use.mjs`, `scripts/pre-tool-gate.mjs`, `scripts/post-invocation.mjs`, `scripts/stop.mjs`, `scripts/mcp/server.mjs` |
 | Setup | 1 | `scripts/setup.mjs` |
 
+## Known limitations
+
+- Headless `--json-schema` runs are not gated.
+- Changes inside nested git submodules are not detected in the worktree fingerprint.
+- `verify_completion` rejects issuing a receipt if verification commands modify git-tracked files.
+- Abandoned conversation `git-objects/<sha>/` directories remain until the next turn starts.
+- Worker Stop hooks are also judged against the root baseline, blocking workers that try to exit with unverified changes.
+
 ## Pre-publish validation checklist
 
 Run every check from the repository root before pushing `main` or a release tag.

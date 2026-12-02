@@ -30,11 +30,13 @@ flowchart TD
 
 - **턴 시작 기준선**: Antigravity는 `PreInvocation`(`invocationNum === 0`)에서 마지막 `USER_INPUT`의 `step_index`가 바뀔 때 기준선을 교체한다. Claude Code는 `<task-notification>`으로 시작하지 않는 `UserPromptSubmit`마다 기준선을 교체한다.
 - **영수증 결속**: `PreToolUse`는 검증 셸 명령에 대해 실제 `conversationId`와 Claude `toolUseId` 또는 Antigravity `stepIdx` 키로 작업 트리 지문을 기록한다. `verify_completion`은 현재 트리가 마지막 통과 검증 기록 트리와 같을 때만 영수증을 발급하고, 다르면 `R6`으로 반려한다.
-- **Stop 판정**: Antigravity 워커 Stop은 부모 기준선을 건드리지 않고 허용한다. 비유휴 Stop(`fullyIdle: false` 또는 실행 중 백그라운드 작업) 뒤에는 기준선을 보존하고, 미검증 변경은 같은 턴에서 3회까지 차단한 뒤 4번째에 경고와 함께 해제한다. 대화별 `git-objects` 디렉터리는 기준선 삭제·교체 시 함께 정리된다.
+- **Stop 판정**: Antigravity 워커 Stop도 루트 기준선 대비로 판정한다(기준선을 지우거나 3회 상한을 올리지 않음). 비유휴 Stop(`fullyIdle: false` 또는 실행 중 백그라운드 작업)에서 상한에 닿으면 기준선을 유지한 채 차단 횟수만 0으로 되돌리고 경고하며, 유휴 상태에서 3회 차단 뒤 4번째에 경고와 함께 해제하면서 기준선을 지운다. 대화별 `git-objects` 디렉터리는 기준선 삭제·교체 시 함께 정리된다.
 - **알려진 한계**:
   - 헤드리스 `--json-schema` 실행은 게이트되지 않는다.
   - 서브모듈 내부 변경은 감지되지 않는다.
   - 테스트가 추적 파일을 바꾸면 영수증이 거부된다.
+  - 버려진 대화의 `git-objects/<sha>/`는 다음 턴 시작 전까지 남는다.
+  - 워커 Stop도 루트 기준선 대비로 판정한다. 워커가 미검증 상태로 끝내려 하면 차단된다.
 
 ## 4. 스킬 3개의 역할과 상호 관계
 

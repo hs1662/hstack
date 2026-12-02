@@ -30,11 +30,13 @@ flowchart TD
 
 - **Turn-start baseline**: Antigravity records or replaces the baseline fingerprint on `PreInvocation` (`invocationNum === 0`) when the last `USER_INPUT` step index advances. Claude Code replaces the baseline on `UserPromptSubmit` unless the prompt starts with `<task-notification>`.
 - **Receipt binding**: `PreToolUse` records a worktree fingerprint keyed by `(conversationId, toolUseId)` on Claude or `(conversationId, stepIdx)` on Antigravity for verification commands. `verify_completion` issues a receipt only when the current worktree matches that recorded tree, and rejects mismatches under `R6`.
-- **Stop judgment**: `Stop` skips Antigravity subagent workers (`rootConversationId && conversationId !== rootConversationId`), keeps the baseline across non-idle stops (`fullyIdle: false` or running background tasks), blocks unverified tree changes up to 3 times before releasing with a warning, and cleans up per-conversation object directories when clearing or replacing a baseline.
+- **Stop judgment**: `Stop` evaluates Antigravity subagent workers against the root baseline without clearing the baseline or applying the block cap, keeps the baseline and resets its block count to 0 when hitting the 3-block cap during non-idle stops, releases idle stops with a warning after 3 blocks while clearing the baseline, and cleans up per-conversation object directories when clearing or replacing a baseline.
 - **Known limitations**:
   - Headless `--json-schema` runs are not gated.
   - Changes inside nested git submodules are not detected in the worktree fingerprint.
   - `verify_completion` rejects issuing a receipt if verification commands modify git-tracked files.
+  - Abandoned conversation `git-objects/<sha>/` directories remain until the next turn starts.
+  - Worker Stop hooks are also judged against the root baseline, blocking workers that try to exit with unverified changes.
 
 ## 4. Roles and Relationship of the 3 Skills
 
