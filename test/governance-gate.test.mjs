@@ -881,3 +881,53 @@ test("회귀(P3): 전체본이 16MiB를 넘어 사용 불가이면 받은 transc
     assert.equal(stopRes.decision, "block");
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });
+
+test("회귀(Wave3-Classifier): 종료 코드 보존 리다이렉트·체인 연산자 분류기 표 및 안내 문구", () => {
+  for (const cmd of [
+    "node --test 2>&1",
+    "node --test 2>/dev/null",
+    "npm test >/dev/null",
+    "npm test && git status",
+  ]) {
+    assert.equal(classifyCommand(cmd), "verification", `verification이어야 함: ${cmd}`);
+  }
+  for (const cmd of [
+    "npm test || git status",
+    "npm test ; ls",
+    "npm test | cat",
+    "node --test 2>&1 | tail -n 20",
+    "node --test; echo \"exit=$?\"",
+  ]) {
+    assert.notEqual(classifyCommand(cmd), "verification", `verification이면 안 됨: ${cmd}`);
+  }
+  assert.equal(isStrictlyReadOnlyShell("git status && ls -la"), true);
+  assert.equal(isStrictlyReadOnlyShell("npm test | cat"), false);
+
+  const repo = makeGitRepo("classifier-msg");
+  try {
+    const tp = join(repo, "t.jsonl");
+    writeFileSync(tp, [
+      { step_index: 0, type: "USER_INPUT", content: "수정" },
+      { step_index: 1, type: "PLANNER_RESPONSE", content: "수정", tool_calls: [{ name: "edit_file", args: { Path: "src/app.mjs" } }] },
+      { step_index: 2, type: "GENERIC", status: "DONE", content: "ok" },
+      { step_index: 3, type: "PLANNER_RESPONSE", content: "검증", tool_calls: [{ name: "run_command", args: { CommandLine: "node --test | cat" } }] },
+      { step_index: 4, type: "GENERIC", status: "DONE", content: "Command exited with code 0." },
+    ].map((r) => JSON.stringify(r)).join("\n") + "\n");
+    const gate = decideVerificationGate({
+      claim: {
+        modified_files: ["src/app.mjs"], inspected_files: ["src/app.mjs"],
+        verification_runs: [{ command: "node --test", outcome: "pass" }],
+        unverified_scope: [], self_assessment: "파이프 검증 시도 확인.",
+      },
+      ledger: readTurnLedger(tp, repo),
+      gitLedger: readGitLedger(repo),
+    });
+    const r5 = gate.violations.find((v) => v.rule === "R5");
+    assert.ok(r5);
+    assert.match(r5.message, /검증 명령은 파이프·`;`·`\|\|` 없이 단독 또는 `&&`로만 실행하라\(예: `node --test`\)/);
+
+    const stopRes = handleStop({ cwd: repo, transcriptPath: tp, terminationReason: "NO_TOOL_CALL" });
+    assert.equal(stopRes.decision, "block");
+    assert.match(stopRes.reason, /검증 명령은 파이프·`;`·`\|\|` 없이 단독 또는 `&&`로만 실행하라\(예: `node --test`\)/);
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});
