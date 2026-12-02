@@ -2,9 +2,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
   analyzeField, analyzeUiLabel, extractUiLabels, isExplicitForeignRequest,
 } from "../scripts/core/guard.mjs";
@@ -124,4 +124,15 @@ test("보안 불변식 3: Claude 트랜스크립트 origin.kind 검증·malforme
     assert.equal(hugeParsed.available, true);
     assert.equal(hugeParsed.events[0].type, "USER_INPUT");
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("회귀(P5): 양 매니페스트 설명에서 폐기 문구 제거 및 decide-gate 헤더 R1~R9 일치", () => {
+  const root = resolve(import.meta.dirname, "..");
+  for (const rel of ["plugin.json", ".claude-plugin/plugin.json"]) {
+    const manifest = JSON.parse(readFileSync(join(root, rel), "utf8"));
+    assert.doesNotMatch(manifest.description, /auto-checkpoint|ham-mode/i, `${rel}에 폐기 문구 잔존`);
+  }
+  const decideGateFirstLine = readFileSync(join(root, "scripts/governance/decide-gate.mjs"), "utf8").split(/\r?\n/, 1)[0];
+  assert.match(decideGateFirstLine, /R1~R9/);
+  assert.doesNotMatch(decideGateFirstLine, /R1~R11/);
 });
