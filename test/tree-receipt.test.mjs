@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { readJsonSafe, sha256 } from "../scripts/core/io.mjs";
 import { SHELL_TOOL_NAMES, SUBAGENT_TOOL_NAMES, WRITE_TOOL_NAMES } from "../scripts/governance/constants.mjs";
+import { computeWorktreeFingerprint } from "../scripts/governance/tree-receipt.mjs";
 import { handlePreToolGate } from "../scripts/pre-tool-gate.mjs";
 import { handleStop } from "../scripts/stop.mjs";
 import { createMcpServerHandler } from "../scripts/mcp/server.mjs";
@@ -203,5 +204,72 @@ test("회귀(Wave2-Matchers): WRITE/SHELL/SUBAGENT 모든 도구명이 양 호�
   for (const name of [...WRITE_TOOL_NAMES, ...SHELL_TOOL_NAMES, ...SUBAGENT_TOOL_NAMES]) {
     if (agyOnly.has(name)) assert.equal(agyGateMatcher.test(name), true, `hooks.json matcher 누락: ${name}`);
     if (claudeOnly.has(name)) assert.equal(claudeGateMatcher.test(name), true, `.claude-plugin/hooks.json matcher 누락: ${name}`);
+  }
+});
+
+test("단위(Wave2-Fingerprint): 지문 불변식·비트 반영·linked worktree·저장소 무오염", () => {
+  const repo = makeGitRepo("fp-unit");
+  const wtParent = mkdtempSync(join(tmpdir(), "hstack-t4-wt-"));
+  const wtDir = join(wtParent, "linked");
+  const dataDir = mkdtempSync(join(tmpdir(), "hstack-t4-data-"));
+  try {
+    const headTree = execFileSync("git", ["rev-parse", "HEAD^{tree}"], { cwd: repo, encoding: "utf8" }).trim();
+    const objDir = join(repo, ".git", "objects");
+
+    // 1. 깨끗한 트리에서는 HEAD^{tree}와 동일
+    assert.equal(computeWorktreeFingerprint(repo, dataDir), headTree);
+
+    // 2. .gitignore 무시 대상은 지문에 들어가지 않는다
+    writeFileSync(join(repo, ".gitignore"), "ignored.tmp\n.data/\n");
+    execFileSync("git", ["add", ".gitignore"], { cwd: repo });
+    execFileSync("git", ["commit", "-q", "-m", "add gitignore"], { cwd: repo });
+    const cleanWithIgnore = computeWorktreeFingerprint(repo, dataDir);
+    writeFileSync(join(repo, "ignored.tmp"), "ignore me\n");
+    assert.equal(computeWorktreeFingerprint(repo, dataDir), cleanWithIgnore);
+
+    // 3. 수정 및 미추적 파일에 따라 바뀌고, git add / git commit 뒤에도 트리가 같으면 지문 동일
+    writeFileSync(join(repo, "src/new.mjs"), "export const y = 2;\n");
+    const dirtyTree = computeWorktreeFingerprint(repo, dataDir);
+    assert.notEqual(dirtyTree, cleanWithIgnore);
+    execFileSync("git", ["add", "src/new.mjs"], { cwd: repo });
+    assert.equal(computeWorktreeFingerprint(repo, dataDir), dirtyTree);
+    execFileSync("git", ["commit", "-q", "-m", "commit new"], { cwd: repo });
+    assert.equal(computeWorktreeFingerprint(repo, dataDir), dirtyTree);
+
+    // 4. skip-worktree와 assume-unchanged 비트가 걸린 파일 수정 반영 + 원본 비트·status·objects 불변
+    writeFileSync(join(repo, "src/assume.mjs"), "export const a = 1;\n");
+    execFileSync("git", ["add", "src/assume.mjs"], { cwd: repo });
+    execFileSync("git", ["commit", "-q", "-m", "add assume"], { cwd: repo });
+    execFileSync("git", ["update-index", "--skip-worktree", "src/app.mjs"], { cwd: repo });
+    execFileSync("git", ["update-index", "--assume-unchanged", "src/assume.mjs"], { cwd: repo });
+    const baseFlagged = computeWorktreeFingerprint(repo, dataDir);
+
+    writeFileSync(join(repo, "src/app.mjs"), "export const x = 777;\n");
+    writeFileSync(join(repo, "src/assume.mjs"), "export const a = 888;\n");
+    const beforeStatus = execFileSync("git", ["status", "--porcelain"], { cwd: repo, encoding: "utf8" });
+    const beforeBits = execFileSync("git", ["ls-files", "-v"], { cwd: repo, encoding: "utf8" });
+    const beforeObjCount = countFiles(objDir);
+
+    const flaggedModified = computeWorktreeFingerprint(repo, dataDir);
+    assert.notEqual(flaggedModified, baseFlagged);
+    assert.equal(execFileSync("git", ["status", "--porcelain"], { cwd: repo, encoding: "utf8" }), beforeStatus);
+    assert.equal(execFileSync("git", ["ls-files", "-v"], { cwd: repo, encoding: "utf8" }), beforeBits);
+    assert.equal(countFiles(objDir), beforeObjCount);
+
+    // 5. linked worktree에서도 동작하며 저장소 .git/objects 파일 수를 늘리지 않음
+    execFileSync("git", ["worktree", "add", "-q", "-b", "wt-fp", wtDir], { cwd: repo });
+    const wtClean = computeWorktreeFingerprint(wtDir, dataDir);
+    assert.equal(wtClean, execFileSync("git", ["rev-parse", "HEAD^{tree}"], { cwd: wtDir, encoding: "utf8" }).trim());
+    writeFileSync(join(wtDir, "src/wt-file.mjs"), "export const w = 1;\n");
+    const beforeWtObjs = countFiles(objDir);
+    const wtDirty = computeWorktreeFingerprint(wtDir, dataDir);
+    assert.notEqual(wtDirty, wtClean);
+    assert.equal(countFiles(objDir), beforeWtObjs);
+    assert.ok(countFiles(join(dataDir, "git-objects")) > 0);
+  } finally {
+    try { execFileSync("git", ["worktree", "remove", "--force", wtDir], { cwd: repo, stdio: "ignore" }); } catch {}
+    rmSync(wtParent, { recursive: true, force: true });
+    rmSync(dataDir, { recursive: true, force: true });
+    rmSync(repo, { recursive: true, force: true });
   }
 });
