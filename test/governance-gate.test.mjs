@@ -1127,3 +1127,10 @@ test("회귀(Wave3b-PipeReadonly): 파이프 읽기 명령 readonly 분류 및 v
     rmSync(repo, { recursive: true, force: true });
   }
 });
+
+test("회귀(Wave3c-ReadonlyRaw): isStrictlyReadOnlyShell이 원문 안전한 리다이렉트를 허용하고 비읽기 명령을 거부한다", () => {
+  assert.equal(isStrictlyReadOnlyShell("git status 2>&1 | head"), true);
+  assert.equal(isStrictlyReadOnlyShell("git log 2>/dev/null"), true);
+  assert.equal(isStrictlyReadOnlyShell("ls & rm x"), false);
+  assert.equal(isStrictlyReadOnlyShell("cat a > b"), false);
+});
