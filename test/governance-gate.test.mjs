@@ -9,6 +9,7 @@ import { LOCK_TIMEOUT_MS, withFileLock } from "../scripts/core/io.mjs";
 import { sanitizePlainObject } from "../scripts/governance/constants.mjs";
 import { classifyCommand, isStrictlyReadOnlyShell, loadTranscriptEvents, readGitLedger, readTurnLedger } from "../scripts/governance/fact-ledger.mjs";
 import { classifyRisk, decideVerificationGate, detectDestructiveEdit } from "../scripts/governance/decide-gate.mjs";
+import { computeWorktreeFingerprint, hasTreeReceipt } from "../scripts/governance/tree-receipt.mjs";
 import { handlePreToolGate } from "../scripts/pre-tool-gate.mjs";
 import { handleStop } from "../scripts/stop.mjs";
 import { normalizeHookInput } from "../scripts/host/host.mjs";
@@ -1048,6 +1049,81 @@ test("회귀(Wave3-Classifier-Audit): 단일 & 백그라운드 체인 차단 및
     });
     assert.equal(gate.passed, true);
   } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("회귀(Wave3b-PipeReadonly): 파이프 읽기 명령 readonly 분류 및 verify-trees 경유 R6 통과·sed -i R6 유지", () => {
+  for (const cmd of [
+    "git log --oneline | head -5",
+    "cat a | wc -l",
+    "git diff | head",
+    "ls | grep a",
+    "git status 2>&1",
+  ]) {
+    assert.equal(classifyCommand(cmd), "readonly", `readonly여야 함: ${cmd}`);
+  }
+  for (const cmd of ["ls & ./x", "node --test & false"]) {
+    assert.equal(classifyCommand(cmd), "mutation", `mutation이어야 함: ${cmd}`);
+  }
+
+  const repo = makeGitRepo("pipe-readonly-r6");
+  const dataDir = mkdtempSync(join(tmpdir(), "hstack-t2-pipe-"));
+  const tpDir = mkdtempSync(join(tmpdir(), "hstack-t2-pipe-tp-"));
+  try {
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "s", type: "module", scripts: { test: "node --test" } }) + "\n");
+    writeFileSync(join(repo, "src/app.test.mjs"), 'import test from "node:test"; import assert from "node:assert/strict"; test("ok", () => assert.equal(1, 1));\n');
+    execFileSync("git", ["add", "."], { cwd: repo });
+    execFileSync("git", ["commit", "-q", "-m", "add pkg"], { cwd: repo });
+
+    const cid = "agy-pipe-1";
+    const tp = join(tpDir, "t.jsonl");
+    handlePreToolGate({ conversationId: cid, cwd: repo, transcriptPath: tp, stepIdx: 1, toolCall: { name: "edit_file", args: { Path: "src/app.mjs" } } }, { dataDir });
+    writeFileSync(join(repo, "src/app.mjs"), "export const x = 2;\n");
+    handlePreToolGate({ conversationId: cid, cwd: repo, transcriptPath: tp, stepIdx: 4, toolCall: { name: "run_command", args: { CommandLine: "node --test" } } }, { dataDir });
+
+    const rows = [
+      { step_index: 0, type: "USER_INPUT", content: "수정 후 검증 및 diff 조회" },
+      { step_index: 1, type: "PLANNER_RESPONSE", content: "수정", tool_calls: [{ name: "read_file", args: { Path: "src/app.mjs" } }, { name: "edit_file", args: { Path: "src/app.mjs" } }] },
+      { step_index: 2, type: "GENERIC", status: "DONE", content: "ok" },
+      { step_index: 3, type: "PLANNER_RESPONSE", content: "검증", tool_calls: [{ name: "run_command", args: { CommandLine: "node --test" } }] },
+      { step_index: 4, type: "GENERIC", status: "DONE", content: "Command exited with code 0.\n\nCommand output:\n# pass 1" },
+      { step_index: 5, type: "PLANNER_RESPONSE", content: "변경 확인", tool_calls: [{ name: "run_command", args: { CommandLine: "git diff | head" } }] },
+      { step_index: 6, type: "GENERIC", status: "DONE", content: "Command exited with code 0." },
+    ];
+    writeFileSync(tp, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+
+    const ledger = readTurnLedger(tp, repo);
+    assert.ok(ledger.lastWriteStepIndex < ledger.lastVerifyStepIndex, "git diff | head가 lastWriteStepIndex를 올리면 안 됨");
+
+    const mcp = createMcpServerHandler({ cwd: repo, dataDir, conversationId: cid, transcriptPath: tp });
+    const okRes = mcp.callTool("verify_completion", {
+      modified_files: ["src/app.mjs"], inspected_files: ["src/app.mjs"],
+      verification_runs: [{ command: "node --test", outcome: "pass" }],
+      unverified_scope: [], self_assessment: "파이프 읽기 조회 후 검증 완료 확인.",
+    });
+    assert.notEqual(okRes.isError, true);
+    const oid = computeWorktreeFingerprint(repo, dataDir, { ephemeral: true });
+    assert.equal(hasTreeReceipt(oid, dataDir), true, "영수증이 발급되어야 함");
+
+    // 회귀 금지: 검증 뒤 sed -i로 트리를 바꾸면 R6 반려 + Stop 차단 유지
+    writeFileSync(join(repo, "src/app.mjs"), "export const x = 'TAMPERED';\n");
+    rows.push(
+      { step_index: 7, type: "PLANNER_RESPONSE", content: "추가 변조", tool_calls: [{ name: "run_command", args: { CommandLine: "sed -i s/2/TAMPERED/ src/app.mjs" } }] },
+      { step_index: 8, type: "GENERIC", status: "DONE", content: "Command exited with code 0." },
+    );
+    writeFileSync(tp, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+    const badRes = mcp.callTool("verify_completion", {
+      modified_files: ["src/app.mjs"], inspected_files: ["src/app.mjs"],
+      verification_runs: [{ command: "node --test", outcome: "pass" }],
+      unverified_scope: [], self_assessment: "sed -i 뒤 오판 방지 확인.",
+    });
+    assert.equal(badRes.isError, true);
+    assert.match(badRes.content[0].text, /\[R6\]/);
+    assert.equal(handleStop({ conversationId: cid, cwd: repo, transcriptPath: tp, terminationReason: "NO_TOOL_CALL" }, { dataDir }).decision, "block");
+  } finally {
+    rmSync(tpDir, { recursive: true, force: true });
+    rmSync(dataDir, { recursive: true, force: true });
     rmSync(repo, { recursive: true, force: true });
   }
 });
