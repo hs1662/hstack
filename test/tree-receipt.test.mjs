@@ -8,7 +8,9 @@ import { join, resolve } from "node:path";
 import { readJsonSafe, sha256 } from "../scripts/core/io.mjs";
 import { SHELL_TOOL_NAMES, SUBAGENT_TOOL_NAMES, WRITE_TOOL_NAMES } from "../scripts/governance/constants.mjs";
 import { computeWorktreeFingerprint } from "../scripts/governance/tree-receipt.mjs";
+import { handlePreInvocation } from "../scripts/prompt-router.mjs";
 import { handlePreToolGate } from "../scripts/pre-tool-gate.mjs";
+import { handleClaude } from "../scripts/hooks/claude.mjs";
 import { handleStop } from "../scripts/stop.mjs";
 import { createMcpServerHandler } from "../scripts/mcp/server.mjs";
 
@@ -72,6 +74,10 @@ test("회귀(Wave2-Stop): G1 4경우(sed -i, 리다이렉트, git apply, hstack-
     {
       name: "worker",
       toolCall: { name: "invoke_subagent", args: { TypeName: "hstack-worker", Prompt: "src/app.mjs 수정" } },
+      beforeMutate: (repo, convId, dataDir) => {
+        const busyStop = handleStop({ conversationId: convId, rootConversationId: convId, cwd: repo, fullyIdle: false, terminationReason: "NO_TOOL_CALL" }, { dataDir });
+        assert.deepEqual(busyStop, {});
+      },
       mutate: (repo) => writeFileSync(join(repo, "src/app.mjs"), "export const x = 5;\n"),
     },
   ];
@@ -82,9 +88,10 @@ test("회귀(Wave2-Stop): G1 4경우(sed -i, 리다이렉트, git apply, hstack-
       const convId = `conv-${c.name}`;
       const tp = join(repo, `${c.name}.jsonl`);
       handlePreToolGate({ conversationId: convId, cwd: repo, transcriptPath: tp, toolCall: c.toolCall }, { dataDir });
+      if (c.beforeMutate) c.beforeMutate(repo, convId, dataDir);
       c.mutate(repo);
       writeAgyTurn(tp, [c.toolCall]);
-      const res = handleStop({ conversationId: convId, cwd: repo, transcriptPath: tp, terminationReason: "NO_TOOL_CALL" }, { dataDir });
+      const res = handleStop({ conversationId: convId, cwd: repo, transcriptPath: tp, fullyIdle: true, terminationReason: "NO_TOOL_CALL" }, { dataDir });
       assert.equal(res.decision, "block", `${c.name} 수정 턴은 Stop에서 차단되어야 함`);
       assert.equal(existsSync(join(dataDir, "turn-baselines", `${sha256(convId)}.json`)), true, "차단 시 기준선 유지");
     } finally {
@@ -284,3 +291,129 @@ test("단위(Wave2-Fingerprint): 지문 불변식·비트 반영·linked worktre
     rmSync(repo, { recursive: true, force: true });
   }
 });
+
+test("회귀(Wave3-Baseline): 워커 경합·워커 Stop 격리·root 부재·재진입·반복 상한·턴 시작 기준선·오래 남은 기준선", () => {
+  const mkData = (tag) => mkdtempSync(join(tmpdir(), `hstack-t4-w3-${tag}-`));
+
+  // 1·2. 워커 경합 (Antigravity 비유휴 + Claude background_tasks running)
+  {
+    const repo = makeGitRepo("w3-race");
+    const dataDir = mkData("race");
+    try {
+      handlePreToolGate({ conversationId: "P", rootConversationId: "P", cwd: repo, toolCall: { name: "invoke_subagent", args: { TypeName: "hstack-worker" } } }, { dataDir });
+      assert.deepEqual(handleStop({ conversationId: "P", rootConversationId: "P", cwd: repo, fullyIdle: false, terminationReason: "NO_TOOL_CALL" }, { dataDir }), {});
+      writeFileSync(join(repo, "src/app.mjs"), "export const x = 11;\n");
+      assert.equal(handleStop({ conversationId: "P", rootConversationId: "P", cwd: repo, fullyIdle: true, terminationReason: "NO_TOOL_CALL" }, { dataDir }).decision, "block");
+
+      handlePreToolGate({ session_id: "CP", cwd: repo, hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: { subagent_type: "hstack-worker" } }, { dataDir });
+      assert.deepEqual(handleStop({ session_id: "CP", cwd: repo, hook_event_name: "Stop", stop_hook_active: false, background_tasks: [{ id: "t1", type: "subagent", status: "running" }] }, { dataDir }), {});
+      writeFileSync(join(repo, "src/app.mjs"), "export const x = 12;\n");
+      assert.equal(handleStop({ session_id: "CP", cwd: repo, hook_event_name: "Stop", stop_hook_active: false, background_tasks: [] }, { dataDir }).decision, "block");
+    } finally { rmSync(dataDir, { recursive: true, force: true }); rmSync(repo, { recursive: true, force: true }); }
+  }
+
+  // 3·4. Antigravity 워커 Stop({}) 및 부모 기준선 무변경 + rootConversationId 부재 시 conversationId 사용
+  {
+    const repo = makeGitRepo("w3-worker-root");
+    const dataDir = mkData("wroot");
+    try {
+      handlePreToolGate({ conversationId: "P", cwd: repo, toolCall: { name: "invoke_subagent", args: { TypeName: "hstack-worker" } } }, { dataDir });
+      const basePath = join(dataDir, "turn-baselines", `${sha256("P")}.json`);
+      const beforeRaw = readFileSyncCompat(basePath);
+      writeFileSync(join(repo, "src/app.mjs"), "export const x = 21;\n");
+      assert.deepEqual(handleStop({ conversationId: "W", rootConversationId: "P", cwd: repo, fullyIdle: true, terminationReason: "NO_TOOL_CALL" }, { dataDir }), {});
+      assert.equal(existsSync(basePath), true);
+      assert.equal(readFileSyncCompat(basePath), beforeRaw);
+      assert.equal(handleStop({ conversationId: "P", cwd: repo, fullyIdle: true, terminationReason: "NO_TOOL_CALL" }, { dataDir }).decision, "block");
+    } finally { rmSync(dataDir, { recursive: true, force: true }); rmSync(repo, { recursive: true, force: true }); }
+  }
+
+  // 6·7. 재진입(stop_hook_active:true) 차단 + 같은 턴 3회 차단 뒤 4번째 허용(기준선 삭제 + Claude systemMessage + diagnostic)
+  {
+    const repo = makeGitRepo("w3-loop");
+    const dataDir = mkData("loop");
+    try {
+      handlePreToolGate({ session_id: "CL", cwd: repo, hook_event_name: "PreToolUse", tool_name: "Edit", tool_input: { file_path: "src/app.mjs" } }, { dataDir });
+      writeFileSync(join(repo, "src/app.mjs"), "export const x = 31;\n");
+      const r1 = handleStop({ session_id: "CL", cwd: repo, hook_event_name: "Stop", stop_hook_active: false }, { dataDir });
+      const r2 = handleStop({ session_id: "CL", cwd: repo, hook_event_name: "Stop", stop_hook_active: true }, { dataDir });
+      const r3 = handleStop({ session_id: "CL", cwd: repo, hook_event_name: "Stop", stop_hook_active: true }, { dataDir });
+      assert.equal(r1.decision, "block");
+      assert.equal(r2.decision, "block");
+      assert.equal(r3.decision, "block");
+      assert.match(r1.reason, /구버전 MCP 서버일 수 있으니 세션을 재시작하라/);
+      const r4 = handleStop({ session_id: "CL", cwd: repo, hook_event_name: "Stop", stop_hook_active: true }, { dataDir });
+      assert.equal(r4.decision, undefined);
+      assert.ok(typeof r4.systemMessage === "string" && r4.systemMessage.length > 0);
+      assert.equal(existsSync(join(dataDir, "turn-baselines", `${sha256("CL")}.json`)), false);
+    } finally { rmSync(dataDir, { recursive: true, force: true }); rmSync(repo, { recursive: true, force: true }); }
+  }
+
+  // 8. 턴 시작 훅만 거치고 매처 도구 없이 수정해도 차단
+  {
+    const repo = makeGitRepo("w3-start-only");
+    const dataDir = mkData("startonly");
+    const tpDir = mkData("tp8");
+    try {
+      const tp = join(tpDir, "t.jsonl");
+      writeFileSync(tp, JSON.stringify({ step_index: 0, type: "USER_INPUT", content: "수정" }) + "\n");
+      handlePreInvocation({ conversationId: "A8", cwd: repo, transcriptPath: tp, invocationNum: 0, prompt: "수정" }, { dataDir });
+      writeFileSync(join(repo, "src/app.mjs"), "export const x = 41;\n");
+      assert.equal(handleStop({ conversationId: "A8", cwd: repo, transcriptPath: tp, fullyIdle: true, terminationReason: "NO_TOOL_CALL" }, { dataDir }).decision, "block");
+
+      handleClaude("UserPromptSubmit", { session_id: "C8", cwd: repo, hook_event_name: "UserPromptSubmit", prompt: "수정" }, { dataDir });
+      writeFileSync(join(repo, "src/app.mjs"), "export const x = 42;\n");
+      assert.equal(handleClaude("Stop", { session_id: "C8", cwd: repo, hook_event_name: "Stop", stop_hook_active: false }, { dataDir }).decision, "block");
+    } finally {
+      rmSync(tpDir, { recursive: true, force: true });
+      rmSync(dataDir, { recursive: true, force: true });
+      rmSync(repo, { recursive: true, force: true });
+    }
+  }
+
+  // 9. 오래 남은 기준선: 새 사용자 입력(동일 문장 포함) 시 교체, 재개 구간·Claude <task-notification> 시 미교체
+  {
+    const repo = makeGitRepo("w3-stale");
+    const dataDir = mkData("stale");
+    const tpDir = mkData("tp9");
+    try {
+      const tp = join(tpDir, "t.jsonl");
+      writeFileSync(tp, JSON.stringify({ step_index: 0, type: "USER_INPUT", content: "확인해줘" }) + "\n");
+      handlePreInvocation({ conversationId: "A9", cwd: repo, transcriptPath: tp, invocationNum: 0, prompt: "확인해줘" }, { dataDir });
+      // Stop 없이 사람이 직접 수정
+      writeFileSync(join(repo, "src/app.mjs"), "export const x = 51;\n");
+      // 재개 구간(SYSTEM_MESSAGE만 추가, USER_INPUT step 변화 없음)에서는 교체되지 않아 차단 유지
+      writeFileSync(tp, [
+        { step_index: 0, type: "USER_INPUT", content: "확인해줘" },
+        { step_index: 2, type: "SYSTEM_MESSAGE", source: "SYSTEM", content: "[Message] sender=w1 content=done" },
+      ].map((r) => JSON.stringify(r)).join("\n") + "\n");
+      handlePreInvocation({ conversationId: "A9", cwd: repo, transcriptPath: tp, invocationNum: 0, prompt: "확인해줘" }, { dataDir });
+      assert.equal(handleStop({ conversationId: "A9", cwd: repo, transcriptPath: tp, fullyIdle: true, terminationReason: "NO_TOOL_CALL" }, { dataDir }).decision, "block");
+
+      // 2턴 새 USER_INPUT(같은 문장 재입력 포함, step_index 증가) -> 기준선 교체 -> 읽기만 한 2턴 Stop 허용
+      writeFileSync(tp, [
+        { step_index: 0, type: "USER_INPUT", content: "확인해줘" },
+        { step_index: 2, type: "SYSTEM_MESSAGE", source: "SYSTEM", content: "[Message] sender=w1 content=done" },
+        { step_index: 4, type: "USER_INPUT", content: "확인해줘" },
+      ].map((r) => JSON.stringify(r)).join("\n") + "\n");
+      handlePreInvocation({ conversationId: "A9", cwd: repo, transcriptPath: tp, invocationNum: 0, prompt: "확인해줘" }, { dataDir });
+      assert.deepEqual(handleStop({ conversationId: "A9", cwd: repo, transcriptPath: tp, fullyIdle: true, terminationReason: "NO_TOOL_CALL" }, { dataDir }), {});
+
+      // Claude: <task-notification> 프롬프트로는 기준선 미교체, 일반 프롬프트로만 교체
+      handleClaude("UserPromptSubmit", { session_id: "C9", cwd: repo, hook_event_name: "UserPromptSubmit", prompt: "작업" }, { dataDir });
+      writeFileSync(join(repo, "src/app.mjs"), "export const x = 52;\n");
+      handleClaude("UserPromptSubmit", { session_id: "C9", cwd: repo, hook_event_name: "UserPromptSubmit", prompt: "<task-notification>\n<status>completed</status>\n</task-notification>" }, { dataDir });
+      assert.equal(handleClaude("Stop", { session_id: "C9", cwd: repo, hook_event_name: "Stop", stop_hook_active: false }, { dataDir }).decision, "block");
+      handleClaude("UserPromptSubmit", { session_id: "C9", cwd: repo, hook_event_name: "UserPromptSubmit", prompt: "읽어줘" }, { dataDir });
+      assert.deepEqual(handleClaude("Stop", { session_id: "C9", cwd: repo, hook_event_name: "Stop", stop_hook_active: false }, { dataDir }), {});
+    } finally {
+      rmSync(tpDir, { recursive: true, force: true });
+      rmSync(dataDir, { recursive: true, force: true });
+      rmSync(repo, { recursive: true, force: true });
+    }
+  }
+});
+
+function readFileSyncCompat(p) {
+  return JSON.stringify(readJsonSafe(p, null));
+}
