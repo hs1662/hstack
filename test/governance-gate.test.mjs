@@ -970,3 +970,40 @@ test("회귀(Wave3-P3): transcript_full.jsonl(16MiB 초과) 직접 전달 시 �
     assert.equal(symLoaded.available, false);
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });
+
+test("회귀(Wave3-P2): backgroundTaskId 기반 백그라운드 판정 및 요약 끝 exit code 엄격 매칭", () => {
+  const repo = makeGitRepo("p2-bg-strict");
+  try {
+    const sid = "p2-strict";
+    const tp = join(repo, "p2.jsonl");
+    const bash = (id, input) => ({ type: "assistant", sessionId: sid, uuid: `u-${id}`, message: { role: "assistant", content: [{ type: "tool_use", id, name: "Bash", input }] } });
+    const resBg = (id, bgId) => ({ type: "user", sessionId: sid, toolUseResult: { backgroundTaskId: bgId }, message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: `running ${bgId}` }] } });
+    const notice = (id, status, summary) => ({
+      type: "user", sessionId: sid,
+      origin: { kind: "task-notification", producer: "session-task", runId: "r1" },
+      message: { role: "user", content: `<task-notification>\n<task-id>${id}</task-id>\n<tool-use-id>${id}</tool-use-id>\n<status>${status}</status>\n<summary>${summary}</summary>\n</task-notification>` },
+    });
+
+    // 1. run_in_background 인자 없이 toolUseResult.backgroundTaskId만 있으면 RUNNING(미확정)
+    writeFileSync(tp, [
+      { type: "user", sessionId: sid, message: { role: "user", content: "검증" } },
+      bash("b1", { command: "npm test" }),
+      resBg("b1", "bg-task-1"),
+    ].map((r) => JSON.stringify(r)).join("\n") + "\n");
+    const mid = readTurnLedger(tp, repo);
+    assert.deepEqual(mid.verificationCommands, []);
+    assert.deepEqual(mid.failedCommands, []);
+
+    // 2. 설명문에 (exit code 0)이 있고 끝이 (exit code 1)인 completed 알림은 ERROR
+    writeFileSync(tp, [
+      { type: "user", sessionId: sid, message: { role: "user", content: "검증" } },
+      bash("b1", { command: "npm test" }),
+      resBg("b1", "bg-task-1"),
+      notice("b1", "completed", 'Background command "tests (exit code 0)" completed (exit code 1)'),
+    ].map((r) => JSON.stringify(r)).join("\n") + "\n");
+    const done = readTurnLedger(tp, repo);
+    assert.deepEqual(done.verificationCommands, []);
+    assert.deepEqual(done.failedCommands.map((f) => f.command), ["npm test"]);
+    assert.equal(done.turnVerifyFailures, 1);
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});
