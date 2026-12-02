@@ -1,4 +1,4 @@
-// 계층 3 훅: PreToolUse 게이트 (지속 강제 위임 + 셸 쓰기 차단, 서킷브레이커, 마커 위조 차단, 1회용 MCP 컨텍스트 주입)
+// 계층 3 훅: PreToolUse 게이트 (1회용 MCP 컨텍스트 주입, 서킷브레이커)
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defaultDataDir, openNoFollowRead, runHookCli } from "./core/io.mjs";
@@ -7,16 +7,9 @@ import {
   normalizeHookInput, shortMcpToolName,
 } from "./host/host.mjs";
 import {
-  ALL_HSTACK_MCP_TOOLS, buildForcedDelegationMessage, isExemptDocOrAssetPath,
-  SHELL_TOOL_NAMES, WRITE_TOOL_NAMES,
+  ALL_HSTACK_MCP_TOOLS, isExemptDocOrAssetPath, WRITE_TOOL_NAMES,
 } from "./governance/constants.mjs";
-import {
-  classifyCommand, isStrictlyReadOnlyShell, readGitLedger, readTurnLedger,
-} from "./governance/fact-ledger.mjs";
-import {
-  isAutoHandoffActiveForTurn, readAutoCheckpoint, readSessionState,
-  recordShellTree, saveAutoCheckpoint,
-} from "./governance/handoff-store.mjs";
+import { readTurnLedger } from "./governance/fact-ledger.mjs";
 import { detectDestructiveEdit, isSensitivePath } from "./governance/decide-gate.mjs";
 function extractWriteTargets(toolName, args, cwd) {
   const items = [];
@@ -65,54 +58,9 @@ export function handlePreToolGate(rawInput, opts = {}) {
       : undefined;
     return formatPreToolResponse({ decision: "auto_approve", overwrite }, input.host);
   }
-  const ledger = input.transcriptPath ? readTurnLedger(input.transcriptPath, input.cwd) : null;
-  const session = input.conversationId ? readSessionState(input.conversationId, dataDir) : null;
-  const turnKey = ledger?.lastUserStepIndex ?? 0;
-  // 3. 스래싱 강제 격리 위임 — 활성 격리 서브에이전트 호출만 면제하고 쓰기·변이 셸 지속 차단
-  const isClaudeSubagentCall = input.host === HOSTS.CLAUDE && Boolean(input.toolUseId)
-    && ledger?.available && ledger.hasActiveSubagent && !ledger.seenToolUseIds.has(input.toolUseId);
-  const delegationRequired = !isClaudeSubagentCall
-    && isAutoHandoffActiveForTurn(session, turnKey)
-    && !ledger?.turnWorkerDispatched && !ledger?.turnWorkerCompleted;
-  if (delegationRequired) {
-    const isWriteTool = WRITE_TOOL_NAMES.has(toolName) || WRITE_TOOL_NAMES.has(rawName);
-    const isShellTool = SHELL_TOOL_NAMES.has(toolName) || SHELL_TOOL_NAMES.has(rawName);
-    let mustBlock = false;
-    if (isWriteTool) {
-      const paths = extractFilePathsFromToolArgs(toolName, input.toolArgs);
-      mustBlock = paths.length === 0 || paths.some((p) => !isExemptDocOrAssetPath(p));
-    } else if (isShellTool) {
-      const cmds = Array.isArray(input.toolArgs?.commands)
-        ? input.toolArgs.commands.map((c) => String(c?.command ?? ""))
-        : [String(input.toolArgs?.CommandLine ?? input.toolArgs?.command ?? "")];
-      mustBlock = cmds.some((cmd) => !isStrictlyReadOnlyShell(cmd) && classifyCommand(cmd) !== "verification");
-    }
-    if (mustBlock) {
-      const git = readGitLedger(input.cwd);
-      let ckpt = readAutoCheckpoint({ cwd: input.cwd, gitRoot: git.gitRoot, dataDir: opts.dataDir ?? null });
-      if (!ckpt) {
-        ckpt = saveAutoCheckpoint({
-          cwd: input.cwd, gitRoot: git.gitRoot, gitLedger: git, ledger, sessionState: session,
-          conversationId: input.conversationId, host: input.host, dataDir: opts.dataDir ?? null,
-        });
-      }
-      const reasons = session?.autoHandoffTurns?.[String(turnKey)]?.reasons ?? [];
-      return formatPreToolResponse({
-        decision: "deny",
-        reason: buildForcedDelegationMessage(reasons, Boolean(ckpt)),
-      }, input.host);
-    }
-  }
-  // 4. 셸 실행 시 shell-tree 기록
-  if (SHELL_TOOL_NAMES.has(toolName) || SHELL_TOOL_NAMES.has(rawName)) {
-    const cmd = String(input.toolArgs?.CommandLine ?? input.toolArgs?.command ?? "");
-    if (input.conversationId && cmd) {
-      recordShellTree(input.conversationId, { command: cmd.slice(0, 300), kind: classifyCommand(cmd) }, dataDir);
-    }
-    return formatPreToolResponse({ decision: "allow" }, input.host);
-  }
-  // 5. 서킷브레이커: 안전장치 제거·민감 파일 대규모 삭제 감지 시 사전검토/표결 요구
+  // 2. 서킷브레이커: 안전장치 제거·민감 파일 대규모 삭제 감지 시 사전검토/표결 요구 (쓰기 도구일 때만 원장 파싱)
   if (WRITE_TOOL_NAMES.has(toolName) || WRITE_TOOL_NAMES.has(rawName)) {
+    const ledger = input.transcriptPath ? readTurnLedger(input.transcriptPath, input.cwd) : null;
     const preflightVerdict = ledger?.preflightVerdict;
     const hasApprovedPreflight = preflightVerdict === "pass" || preflightVerdict === "conditional"
       || (preflightVerdict === "reject" && ledger?.userVoteObserved);

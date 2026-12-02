@@ -1,7 +1,7 @@
 // 계층 2 거버넌스: 위험도 분류기, 안전장치 약화 탐지기, 완료 검증 게이트(R1~R11), 영수증 생성
 import {
-  buildPollutionWarningLine, DEFAULT_CONFIG, DEFAULT_SENSITIVE_PATTERNS,
-  isExemptDocOrAssetPath, isSafeCustomRegex, MARKERS, RISK_REASON_LABELS,
+  DEFAULT_CONFIG, DEFAULT_SENSITIVE_PATTERNS, isExemptDocOrAssetPath,
+  isSafeCustomRegex, MARKERS, RISK_REASON_LABELS,
 } from "./constants.mjs";
 import { normalizeRelPath } from "../core/io.mjs";
 const DESTRUCTIVE_PATTERNS = [
@@ -59,10 +59,9 @@ export function classifyRisk({ modifiedFiles = [], diffStatLines = 0, customSens
     sensitiveHits, nonExemptFiles: nonExempt,
   };
 }
-// 완료 검증 게이트 핵심 판정기 (R1~R11, 계층 에스컬레이션, 실제 체크포인트 존재 여부 반영)
+// 완료 검증 게이트 핵심 판정기 (R1~R9, 계층 에스컬레이션)
 export function decideVerificationGate({
-  claim = {}, ledger = null, gitLedger = null, sessionState = null,
-  config = DEFAULT_CONFIG, hasAutoCheckpoint = false, testInfra = null,
+  claim = {}, ledger = null, gitLedger = null, config = DEFAULT_CONFIG, testInfra = null,
 } = {}) {
   const cfg = { ...DEFAULT_CONFIG, ...(config ?? {}) };
   const root = gitLedger?.gitRoot || ledger?.cwd || process.cwd();
@@ -141,18 +140,12 @@ export function decideVerificationGate({
     }
   }
   const passed = violations.length === 0;
-  const pollutionAlert = Boolean(sessionState?.pollutionAlert);
   const warnings = [];
-  if (pollutionAlert) {
-    // 실제 자동 체크포인트가 디스크에 저장되었는지 여부(hasAutoCheckpoint)에 따라 정확한 문구 선택
-    warnings.push(buildPollutionWarningLine(hasAutoCheckpoint));
-  }
   const summary = passed
     ? `[완료 검증 통과] 위험 등급 ${risk.tier}, 수정 ${claimedModified.length}건, 검증 ${claimedRuns.length}건 확인 완료.`
     : `[완료 검증 반려] 위반 ${violations.length}건:\n${violations.map((v) => `- [${v.rule}] ${v.message}`).join("\n")}`;
   return {
     passed, tier: risk.tier, risk, violations, warnings,
-    hasAutoCheckpoint: Boolean(hasAutoCheckpoint),
-    receiptText: warnings.length ? `${summary}\n${warnings.join("\n")}` : summary,
+    receiptText: summary,
   };
 }

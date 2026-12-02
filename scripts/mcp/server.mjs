@@ -10,7 +10,7 @@ import {
 } from "../governance/fact-ledger.mjs";
 import {
   clearHandoffSnapshots, listHandoffSnapshots, loadHandoffSnapshot,
-  readAutoCheckpoint, readSessionState, saveAutoCheckpoint, saveHandoffSnapshot, setHandoffPin,
+  saveHandoffSnapshot, setHandoffPin,
 } from "../governance/handoff-store.mjs";
 import { decideVerificationGate } from "../governance/decide-gate.mjs";
 const SERVER_INFO = { name: "hstack-gate", version: "2.0.0" };
@@ -82,26 +82,17 @@ export function createMcpServerHandler(defaults = {}) {
       const cfg = { ...DEFAULT_CONFIG, ...loadProjectConfig(ctx.cwd) };
       const gitLedger = readGitLedger(ctx.cwd);
       const ledger = ctx.transcriptPath ? readTurnLedger(ctx.transcriptPath, ctx.cwd) : null;
-      const sessionState = ctx.conversationId ? readSessionState(ctx.conversationId, ctx.dataDir) : null;
       const testInfra = detectTestInfrastructure(ctx.cwd);
-      const isPolluted = Boolean(sessionState?.pollutionAlert) || (ledger?.turnToolFailures ?? 0) >= 4;
-      let hasCkpt = Boolean(readAutoCheckpoint({ cwd: ctx.cwd, gitRoot: gitLedger.gitRoot, dataDir: ctx.handoffDataDir }));
-      if (isPolluted && cfg.autoCheckpoint) {
-        const saved = saveAutoCheckpoint({ cwd: ctx.cwd, gitRoot: gitLedger.gitRoot, gitLedger, ledger, sessionState, conversationId: ctx.conversationId, host: ctx.host, dataDir: ctx.handoffDataDir });
-        hasCkpt = hasCkpt || Boolean(saved);
-      }
-      const effectiveSession = isPolluted ? { ...(sessionState ?? {}), pollutionAlert: true } : sessionState;
-      const decision = decideVerificationGate({ claim: args, ledger, gitLedger, sessionState: effectiveSession, config: cfg, hasAutoCheckpoint: hasCkpt, testInfra });
-      return textResult(`${decision.receiptText}\n${JSON.stringify({ passed: decision.passed, tier: decision.tier, violations: decision.violations, hasAutoCheckpoint: decision.hasAutoCheckpoint })}`, !decision.passed, ctx.host);
+      const decision = decideVerificationGate({ claim: args, ledger, gitLedger, config: cfg, testInfra });
+      return textResult(`${decision.receiptText}\n${JSON.stringify({ passed: decision.passed, tier: decision.tier, violations: decision.violations })}`, !decision.passed, ctx.host);
     }
     if (name === "manage_handoff") {
       const action = String(args.action ?? "");
       const gitLedger = readGitLedger(ctx.cwd);
       const ledger = ctx.transcriptPath ? readTurnLedger(ctx.transcriptPath, ctx.cwd) : null;
-      const sessionState = ctx.conversationId ? readSessionState(ctx.conversationId, ctx.dataDir) : null;
       if (action === "save") {
         const saved = saveHandoffSnapshot({
-          cwd: ctx.cwd, gitRoot: gitLedger.gitRoot, gitLedger, ledger, sessionState,
+          cwd: ctx.cwd, gitRoot: gitLedger.gitRoot, gitLedger, ledger,
           objective: args.objective, verifiedFacts: args.verified_facts, remainingTasks: args.remaining_tasks,
           failedApproaches: args.failed_approaches, openRisks: args.open_risks, pinOwner: args.pin_owner, host: ctx.host, dataDir: ctx.handoffDataDir,
         });

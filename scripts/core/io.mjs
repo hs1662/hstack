@@ -40,7 +40,6 @@ function resolvePinnedHandoffRoot(explicitDataDir, env) {
   const prefixes = [join(resolveClaudeConfigDir(env), "plugins", "data"), join(home, ".gemini", "antigravity-cli", "plugin-data")];
   return prefixes.some((p) => resolved === p || resolved.startsWith(`${p}/`)) ? null : resolved;
 }
-export const isIsolatedHandoffEnv = (explicitDataDir = null, env = process.env) => Boolean(resolvePinnedHandoffRoot(explicitDataDir, env));
 export function resolveSharedHandoffBaseDir(explicitDataDir = null, env = process.env) {
   const iso = resolvePinnedHandoffRoot(explicitDataDir, env);
   return iso ? join(iso, "handoffs") : join(resolve(env.HOME?.trim() || homedir()), ".hstack", "handoffs");

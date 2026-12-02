@@ -1,4 +1,4 @@
-// 행동 테스트 1: 한국어 가드, UI 라벨, 카나리아, ReDoS·예약어, 1회용 MCP 토큰, Fail-Closed Claude 디코더
+// 행동 테스트 1: 한국어 가드, UI 라벨, ReDoS·예약어, 1회용 MCP 토큰, Fail-Closed Claude 디코더
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -6,8 +6,7 @@ import { chmodSync, mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  analyzeField, analyzeUiLabel, createCanaryState,
-  extractUiLabels, isExplicitForeignRequest, transitionCanary,
+  analyzeField, analyzeUiLabel, extractUiLabels, isExplicitForeignRequest,
 } from "../scripts/core/guard.mjs";
 import { isReservedName, isSafeCustomRegex, sanitizePlainObject } from "../scripts/governance/constants.mjs";
 import {
@@ -36,19 +35,6 @@ test("PreToolUse UI 라벨 2회 거부 후 교착 방지 캡", () => {
     assert.equal(handlePreToolUse(payload, { dataDir: dir }).decision, "deny");
     assert.equal(handlePreToolUse(payload, { dataDir: dir }).decision, "allow");
   } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-test("언어 카나리아 상태 머신", () => {
-  let s = createCanaryState();
-  s = transitionCanary(s, { applicable: true, drift: false }).state;
-  s = transitionCanary(s, { applicable: true, drift: true }).state;
-  s = transitionCanary(s, { applicable: true, drift: true }).state;
-  assert.equal(s.status, "suspect");
-  s = transitionCanary(s, { applicable: true, drift: true }).state;
-  assert.equal(s.status, "handoff_required");
-  s = transitionCanary(s, { applicable: true, drift: false }).state;
-  s = transitionCanary(s, { applicable: true, drift: false }).state;
-  assert.equal(s.status, "clean");
 });
 
 test("보안 불변식 1: ReDoS 다항식·역참조·선택지 폭발 차단 및 예약어 방어", () => {

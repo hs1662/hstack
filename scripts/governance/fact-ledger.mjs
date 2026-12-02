@@ -5,10 +5,9 @@ import {
   normalizeRelPath, readJsonSafe, resolveGitRootFast, runGit, safeParseJson,
 } from "../core/io.mjs";
 import {
-  ALL_HSTACK_MCP_TOOLS, computeEffectiveContextTokens, computeUncachedInputTokens,
-  CONFIG_DIR_NAME, CONFIG_FILE_NAME, DEFAULT_CONFIG, isExemptDocOrAssetPath,
-  MARKERS, READ_TOOL_NAMES, RESERVED_KEYS, SHELL_TOOL_NAMES,
-  SUBAGENT_TOOL_NAMES, VERIFICATION_TOOL_NAMES, WRITE_TOOL_NAMES,
+  ALL_HSTACK_MCP_TOOLS, CONFIG_DIR_NAME, CONFIG_FILE_NAME, DEFAULT_CONFIG,
+  isExemptDocOrAssetPath, MARKERS, READ_TOOL_NAMES, RESERVED_KEYS,
+  SHELL_TOOL_NAMES, SUBAGENT_TOOL_NAMES, VERIFICATION_TOOL_NAMES, WRITE_TOOL_NAMES,
 } from "./constants.mjs";
 import {
   extractFilePathsFromToolArgs, findSubagentType,
@@ -194,8 +193,6 @@ function createEmptyLedger(cwd) {
     available: false, cwd, host: "unknown",
     turnIndex: 0, lastUserStepIndex: null, lastUserPrompt: "",
     latestPlannerStepIndex: null, lastPlannerReply: "", lastPlannerThinking: "",
-    latestUsage: null, latestEffectiveContextTokens: 0, latestUncachedInputTokens: 0,
-    firstContextTokens: null, compactedAtStep: null, postCompactTokens: null,
     modifiedFiles: [], inspectedFiles: [], verificationCommands: [], failedCommands: [],
     turnCodeWrittenFiles: new Set(), seenToolUseIds: new Set(), activeSubagentCallIds: new Set(),
     lastWriteStepIndex: -1, lastVerifyStepIndex: -1, lastGateStepIndex: -1,
@@ -291,12 +288,6 @@ export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
   };
   for (const ev of loaded.events) {
     if (ev.type === "COMPACT_BOUNDARY") {
-      base.compactedAtStep = ev.stepIndex;
-      base.postCompactTokens = ev.postTokens ?? 0;
-      base.firstContextTokens = ev.postTokens ?? 0;
-      base.latestEffectiveContextTokens = ev.postTokens ?? 0;
-      base.latestUncachedInputTokens = ev.postTokens ?? 0;
-      base.latestUsage = { input_tokens: ev.postTokens ?? 0, cache_creation_tokens: 0, cache_read_tokens: 0 };
       continue;
     }
     if (ev.type === "USER_INPUT") {
@@ -307,16 +298,6 @@ export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
       base.latestPlannerStepIndex = ev.stepIndex;
       if (ev.content) base.lastPlannerReply = ev.content;
       if (ev.thinking) base.lastPlannerThinking = ev.thinking;
-      if (ev.usage) {
-        const eff = computeEffectiveContextTokens(ev.usage);
-        const unc = computeUncachedInputTokens(ev.usage);
-        if (eff > 0) {
-          if (base.firstContextTokens === null) base.firstContextTokens = eff; // 세션 시작 첫 플래너 토큰 고정
-          base.latestUsage = ev.usage;
-          base.latestEffectiveContextTokens = eff;
-          base.latestUncachedInputTokens = unc;
-        }
-      }
       if ((ev.toolCalls?.length ?? 0) > 0) {
         pendingCalls = [];
         for (const tc of ev.toolCalls) recordToolCall(tc, ev.stepIndex);
@@ -394,46 +375,4 @@ export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
   base.turnCodeWrittenFiles = new Set(base.modifiedFiles.filter((f) => !isExemptDocOrAssetPath(f)));
   base.hasNonExemptWrite = base.turnCodeWrittenFiles.size > 0;
   return base;
-}
-export function scanFirstContextTokens(transcriptPath) {
-  const loaded = loadTranscriptEvents(transcriptPath);
-  if (!loaded.available) return null;
-  let first = null;
-  for (const ev of loaded.events) {
-    if (ev.type === "COMPACT_BOUNDARY") {
-      first = ev.postTokens ?? 0;
-    } else if (ev.type === "PLANNER_RESPONSE" && ev.usage) {
-      const eff = computeEffectiveContextTokens(ev.usage);
-      if (eff > 0 && first === null) first = eff;
-    }
-  }
-  return first;
-}
-export function readLatestTranscriptContext(transcriptPath) {
-  const loaded = loadTranscriptEvents(transcriptPath);
-  if (!loaded.available) return null;
-  let first = null, latestEff = 0, latestUnc = 0, latestUsage = null, compacted = false, latestStep = null;
-  for (const ev of loaded.events) {
-    if (ev.type === "COMPACT_BOUNDARY") {
-      compacted = true;
-      first = ev.postTokens ?? 0;
-      latestEff = ev.postTokens ?? 0;
-      latestUnc = ev.postTokens ?? 0;
-      latestUsage = { input_tokens: ev.postTokens ?? 0, cache_creation_tokens: 0, cache_read_tokens: 0 };
-      latestStep = ev.stepIndex;
-    } else if (ev.type === "PLANNER_RESPONSE" && ev.usage) {
-      const eff = computeEffectiveContextTokens(ev.usage);
-      if (eff > 0) {
-        if (first === null) first = eff;
-        latestEff = eff;
-        latestUnc = computeUncachedInputTokens(ev.usage);
-        latestUsage = ev.usage;
-        latestStep = ev.stepIndex;
-      }
-    }
-  }
-  return latestStep === null ? null : {
-    firstContextTokens: first, effectiveContextTokens: latestEff, uncachedInputTokens: latestUnc,
-    usage: latestUsage, compacted, latestStepIndex: latestStep,
-  };
 }

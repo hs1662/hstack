@@ -3,16 +3,9 @@ export const DATA_DIR_ENV = "HSTACK_DATA_DIR";
 export const CONFIG_DIR_NAME = ".hstack";
 export const CONFIG_FILE_NAME = "config.json";
 export const DEFAULT_CONFIG = Object.freeze({
-  auditMode: "auto", language: "ko",
-  tokenLimit: 120_000, contextHardLimit: 200_000, contextDynamicLimit: 100_000, contextWarnRatio: 0.7,
-  thrashingWindowMin: 20, thrashingFailureLimit: 2, thrashingGateDenyLimit: 2,
-  circuitBreakerWindow: 4, sensitivePaths: [], autoCheckpoint: true, proactiveOffload: true,
+  auditMode: "auto", language: "ko", sensitivePaths: [],
 });
 export const MARKERS = Object.freeze({
-  AUTO_OFFLOAD: "[hstack:자율컨텍스트오프로딩]",
-  FORCED_DELEGATION: "[hstack:강제격리위임]",
-  AUTO_CHECKPOINT: "[hstack:자동체크포인트]",
-  THRASHING_ALERT: "[hstack:스래싱경보]",
   PREFLIGHT_VERDICT_PASS: "[사전검토 판정: 진행 가능]",
   PREFLIGHT_VERDICT_CONDITIONAL: "[사전검토 판정: 조건부 진행]",
   PREFLIGHT_VERDICT_REJECT: "[사전검토 판정: 재설계 권고]",
@@ -147,20 +140,6 @@ export function isSafeCustomRegex(source) {
   if (groups.length !== 1 || !altFits() || optional > MAX_OPT_REPEATS) return false;
   try { new RegExp(trimmed); return true; } catch { return false; }
 }
-export function computeEffectiveContextTokens(usage) {
-  if (!usage || typeof usage !== "object") return 0;
-  const num = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Math.floor(Number(v)) : 0);
-  const input = num(usage.input_tokens ?? usage.inputTokens ?? 0);
-  const cacheCreation = num(usage.cache_creation_tokens ?? usage.cache_creation_input_tokens ?? usage.cacheCreationTokens ?? 0);
-  const cacheRead = num(usage.cache_read_tokens ?? usage.cache_read_input_tokens ?? usage.cacheReadTokens ?? 0);
-  return input + cacheCreation + cacheRead;
-}
-export function computeUncachedInputTokens(usage) {
-  if (!usage || typeof usage !== "object") return 0;
-  const num = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Math.floor(Number(v)) : 0);
-  return num(usage.input_tokens ?? usage.inputTokens ?? 0)
-    + num(usage.cache_creation_tokens ?? usage.cache_creation_input_tokens ?? usage.cacheCreationTokens ?? 0);
-}
 // 표준 정책 문구 (사용자 전가 "새 세션" 지시 0건)
 export const RISK_REASON_LABELS = Object.freeze({
   sensitive_path: "민감 경로 수정", large_diff: "대규모 변경", multi_file: "다중 파일 수정",
@@ -168,36 +147,8 @@ export const RISK_REASON_LABELS = Object.freeze({
 });
 export const HANDOFF_COPY = Object.freeze({
   saved: (id) => `인수인계 스냅샷(${id})을 저장했습니다. 현재 세션의 격리 작업자(hstack-worker)에게 위임할 때 그대로 전달하세요.`,
-  autoSaved: (id) => `자동 체크포인트(${id})를 갱신했습니다. 격리 작업자(hstack-worker)에 최신 팩트와 남은 작업을 전달해 이어가세요.`,
   noSessionSwitch: "사용자에게 세션 교체나 수동 압축을 요구하지 말고 격리 작업자(hstack-worker) 위임으로 자율 해결하세요.",
 });
-export function buildForcedDelegationMessage(reasons = [], hasCheckpoint = false) {
-  const cause = reasons.length ? ` (${reasons.join(", ")})` : "";
-  const ckptNote = hasCheckpoint
-    ? "자동 체크포인트(auto-checkpoint.json)를 최신 상태로 저장했습니다."
-    : "현재 작업 트리의 검증된 팩트와 남은 작업을 요약해 전달하세요.";
-  return [
-    `[hstack:자가치유위임] ${MARKERS.FORCED_DELEGATION} 스래싱·문맥 오염이 감지되어${cause} 현재 세션에서의 직접 코드 수정과 쓰기 셸 실행을 차단합니다.`,
-    `${ckptNote} 즉시 \`invoke_subagent\`로 \`hstack-worker\` 격리 작업자를 호출해 수정과 검증을 위임하세요.`,
-    "사용자에게 `/compact`나 수동 세션 교체를 요청하지 말고 작업자 위임으로 스스로 해결하세요.",
-  ].join(" ");
-}
-export function buildProactiveOffloadMessage(summary = "", hasCheckpoint = false) {
-  const detail = summary ? ` (${summary})` : "";
-  const ckptNote = hasCheckpoint
-    ? "자동 체크포인트를 갱신했습니다(auto-checkpoint.json)."
-    : "핵심 팩트와 수정 대상 범위를 추려 격리 작업자 프롬프트에 직접 전달하세요.";
-  return [
-    `${MARKERS.AUTO_OFFLOAD} 컨텍스트 부하가 높아 복합 코드 작업을 현재 세션에서 직접 수행하면 정확도가 떨어집니다${detail}.`,
-    `${ckptNote} 탐색·구현·테스트는 \`invoke_subagent\`로 \`research\` 또는 \`hstack-worker\` 격리 작업자에게 선제 오프로딩하고, 메인 세션에서는 최종 확인과 보고만 수행하세요.`,
-    "사용자에게 `/compact`나 세션 교체를 요구하지 마세요.",
-  ].join(" ");
-}
-export function buildPollutionWarningLine(hasCheckpoint = false) {
-  return hasCheckpoint
-    ? `${MARKERS.AUTO_CHECKPOINT} 문맥 부하가 임계치에 도달해 자동 체크포인트를 백그라운드 갱신했습니다(auto-checkpoint.json). 후속 작업은 \`invoke_subagent\`(\`hstack-worker\`)로 자율 위임하세요.`
-    : `${MARKERS.THRASHING_ALERT} 문맥 부하가 임계치에 도달했습니다. 후속 작업은 \`invoke_subagent\`(\`hstack-worker\`)로 자율 위임해 문맥 오염을 차단하세요.`;
-}
 export const ANCHOR_KO_THINKING = [
   "모국어 한국어 사고 규칙: 모든 내부 추론 문단 첫 문장은 \"이 추론과 생각 요약은 반드시 한국어로만 작성한다.\"로 시작하고, 진행 단계·도구 요약·최종 응답을 자연스러운 한국어로 유지하세요.",
 ].join("\n");

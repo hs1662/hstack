@@ -465,3 +465,14 @@ test("회귀(1B): 호출 기록 불명 감사 결과와 일반 서브에이전�
     assert.equal(lForged.auditVerdict, null);
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });
+
+test("회귀(1C): shell-tree 제거 뒤에도 셸 도구 호출은 항상 allow 반환", () => {
+  const repo = makeGitRepo("shell-allow");
+  try {
+    const allowed = handlePreToolGate({
+      conversationId: "sh1", cwd: repo,
+      toolCall: { name: "run_command", args: { CommandLine: "node --test" } },
+    }, { dataDir: join(repo, ".data") });
+    assert.equal(allowed.decision, "allow");
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});

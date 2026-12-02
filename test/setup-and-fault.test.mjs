@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { runDoctor, runSetup, runUninstall } from "../scripts/setup.mjs";
 import { readJsonSafe } from "../scripts/core/io.mjs";
-import { readAutoCheckpoint } from "../scripts/governance/handoff-store.mjs";
+import { loadHandoffSnapshot } from "../scripts/governance/handoff-store.mjs";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..");
 const FAULT_ONLY = process.env.HSTACK_FAULT_ONLY === "1";
@@ -45,13 +45,13 @@ if (!FAULT_ONLY) {
   });
 }
 
-test("FAULT-1: 손상된 JSON·잘린 체크포인트·초대형 파일 읽기 시 예외 없이 fail-closed", () => {
+test("FAULT-1: 손상된 JSON·잘린 스냅샷·초대형 파일 읽기 시 예외 없이 fail-closed", () => {
   const tmp = mkdtempSync(join(tmpdir(), "hstack-fault-json-"));
   try {
     const broken = join(tmp, "broken.json");
     writeFileSync(broken, "{not valid json");
     assert.equal(readJsonSafe(broken, null), null);
-    assert.equal(readAutoCheckpoint({ cwd: tmp, gitRoot: tmp, dataDir: tmp }), null);
+    assert.equal(loadHandoffSnapshot({ cwd: tmp, gitRoot: tmp, dataDir: tmp }).ok, false);
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });
 
