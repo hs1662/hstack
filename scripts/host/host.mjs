@@ -184,7 +184,6 @@ export function consumeMcpContext(toolName, token, dataDir = defaultDataDir()) {
 }
 // Fail-Closed Claude Code 트랜스크립트 디코더: 상한·malformed fail-closed, origin.kind 검증, ask_question 정규화, compact_boundary
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
-const MAX_LINE_BYTES = 512 * 1024;
 const MAX_RECORDS = 8000;
 const MAX_EVENTS = 8000;
 const MAX_BLOCKS = 128;
@@ -244,7 +243,7 @@ export function parseClaudeTranscript(transcriptPath) {
   const asyncLaunches = new Map();
   for (const line of lines) {
     if (!line.trim()) continue;
-    if (Buffer.byteLength(line, "utf8") > MAX_LINE_BYTES || recordIndex >= MAX_RECORDS || events.length >= MAX_EVENTS) {
+    if (recordIndex >= MAX_RECORDS || events.length >= MAX_EVENTS) {
       return isClaude ? { available: false, events: [] } : null;
     }
     const row = safeParseJson(line, null);

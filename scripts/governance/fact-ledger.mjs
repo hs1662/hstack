@@ -1,8 +1,8 @@
 // 계층 2 거버넌스: 단일 정본 트랜스크립트 팩트 원장, 선언적 명령 분류기, Git 원장, 설정 로더
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import {
-  normalizeRelPath, readJsonSafe, resolveGitRootFast, runGit, safeParseJson,
+  isSymlink, normalizeRelPath, readJsonSafe, resolveGitRootFast, runGit, safeParseJson,
 } from "../core/io.mjs";
 import {
   ALL_HSTACK_MCP_TOOLS, CONFIG_DIR_NAME, CONFIG_FILE_NAME, DEFAULT_CONFIG,
@@ -182,9 +182,14 @@ export function loadTranscriptEvents(transcriptPath) {
   if (!transcriptPath || typeof transcriptPath !== "string" || !existsSync(transcriptPath)) {
     return { available: false, events: [], host: "unknown" };
   }
-  const claude = parseClaudeTranscript(transcriptPath);
+  let targetPath = transcriptPath;
+  if (basename(transcriptPath) === "transcript.jsonl") {
+    const fullPath = join(dirname(transcriptPath), "transcript_full.jsonl");
+    if (existsSync(fullPath) && !isSymlink(fullPath)) targetPath = fullPath;
+  }
+  const claude = parseClaudeTranscript(targetPath);
   if (claude !== null) return { ...claude, host: "claude" };
-  const agy = parseAgyTranscript(transcriptPath);
+  const agy = parseAgyTranscript(targetPath);
   if (agy !== null) return { ...agy, host: "antigravity" };
   return { available: false, events: [], host: "unknown" };
 }
