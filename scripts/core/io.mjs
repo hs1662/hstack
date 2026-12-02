@@ -1,4 +1,4 @@
-// 계층 1 공유 코어: 원자적 O_NOFOLLOW I/O, startTicks+graveyard 잠금, fail-closed 로컬 FS 가드, CLI 래퍼
+// 계층 1 공유 코어: 원자적 O_NOFOLLOW I/O, startTicks+graveyard 잠금, CLI 래퍼
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
@@ -11,8 +11,6 @@ import { DATA_DIR_ENV, RESERVED_KEYS } from "../governance/constants.mjs";
 export const MAX_JSON_BYTES = 256 * 1024;
 export const LOCK_RETRY_MS = 15;
 export const LOCK_TIMEOUT_MS = 5000;
-const LOCAL_FS_TYPES = new Set(["ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "tmpfs", "apfs", "hfs"]);
-const CLOUD_DIR_RE = /^(?:Dropbox|OneDrive|Google Drive|GoogleDrive|iCloud Drive|iCloudDrive|Mobile Documents|CloudStorage|Box|Nextcloud|ownCloud)(?:$|[ (-])/i;
 const DARWIN_STAMP_RE = /^(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) {0,1}\d{1,2} \d\d:\d\d:\d\d \d{4}$/;
 export function sha256(input) {
   return createHash("sha256").update(typeof input === "string" ? input : Buffer.from(input)).digest("hex");
@@ -278,70 +276,6 @@ export function normalizeRelPath(filePath, rootDir) {
   const abs = isAbsolute(cleaned) ? resolve(cleaned) : resolve(base, cleaned);
   const rel = relative(base, abs).replace(/\\/g, "/");
   return rel.startsWith("..") ? cleaned.replace(/\\/g, "/") : rel.replace(/^\.\//, "");
-}
-// Fail-closed 로컬 파일시스템 가드: 클라우드/네트워크 경로, 원격 마운트, 식별 불가 마운트를 모두 거부한다.
-const unsupportedFs = (msg, cause) => Object.assign(new Error(msg, { cause }), { code: "ERR_UNSUPPORTED_FS" });
-const unescapeMount = (v) => v.replace(/\\([0-7]{3})/g, (_, n) => String.fromCharCode(parseInt(n, 8)));
-function checkFsPathName(p) {
-  if (/^(?:\/\/|\\\\|[A-Za-z]:[\\/])/.test(p) || /^\/mnt\/[a-z](?:\/|$)/i.test(p)
-      || p.split("/").some((seg) => CLOUD_DIR_RE.test(seg))) {
-    throw unsupportedFs(`로컬 비동기화 파일시스템이 필요합니다: ${p}`);
-  }
-}
-function probeLocalFsTypeSync(canonicalAncestor) {
-  if (process.platform === "darwin") {
-    for (const type of ["apfs", "hfs"]) {
-      try {
-        execFileSync("/bin/df", ["-T", type, canonicalAncestor], { timeout: 3000, stdio: "ignore" });
-        return type;
-      } catch (err) { if (err?.status !== 1) throw err; }
-    }
-    throw unsupportedFs(`지원되지 않는 파일시스템: ${canonicalAncestor}`);
-  }
-  if (process.platform !== "linux") throw unsupportedFs("POSIX 로컬 파일시스템만 지원합니다");
-  const mounts = readFileSync("/proc/self/mountinfo", "utf8");
-  let best = -1, match = undefined;
-  for (const line of mounts.trimEnd().split("\n")) {
-    const [fields, fsPart] = line.split(" - ");
-    if (!fields || !fsPart) continue;
-    const cols = fields.split(" ");
-    const mount = unescapeMount(cols[4] ?? "");
-    if (mount !== "/" && canonicalAncestor !== mount && !canonicalAncestor.startsWith(`${mount}/`)) continue;
-    if (mount.length < best) continue;
-    match = mount.length === best ? undefined : { type: fsPart.split(" ")[0], root: unescapeMount(cols[3] ?? ""), mount };
-    best = mount.length;
-  }
-  if (!match) throw unsupportedFs(`마운트를 식별할 수 없습니다: ${canonicalAncestor}`);
-  checkFsPathName(join(match.root, canonicalAncestor.slice(match.mount.length)));
-  return match.type;
-}
-export function assertLocalFs(targetPath, opts = {}) {
-  if (typeof targetPath !== "string" || !targetPath || targetPath.includes("\0")) throw unsupportedFs("디렉터리 경로가 필요합니다");
-  checkFsPathName(targetPath);
-  const abs = resolve(targetPath);
-  checkFsPathName(abs);
-  try {
-    let existing = abs;
-    while (true) {
-      try { lstatSync(existing); break; } catch (err) {
-        if (err?.code !== "ENOENT") throw err;
-        const parent = dirname(existing);
-        if (parent === existing) break;
-        existing = parent;
-      }
-    }
-    const ancestor = realpathSync(existing);
-    if (!lstatSync(ancestor).isDirectory()) throw unsupportedFs(`디렉터리가 아닙니다: ${existing}`);
-    const canonical = resolve(ancestor, ...abs.slice(existing.length).split("/").filter(Boolean));
-    checkFsPathName(canonical);
-    const probe = opts.probeFs ?? probeLocalFsTypeSync;
-    const fsType = probe(ancestor);
-    if (!LOCAL_FS_TYPES.has(fsType)) throw unsupportedFs(`지원되지 않는 파일시스템(${String(fsType)}): ${ancestor}`);
-    return canonical;
-  } catch (err) {
-    if (err?.code === "ERR_UNSUPPORTED_FS") throw err;
-    throw unsupportedFs(`로컬 파일시스템 검증 실패: ${targetPath}`, err);
-  }
 }
 export function readStdinUtf8() {
   try { return readFileSync(0, "utf8"); } catch { return ""; }

@@ -8,7 +8,6 @@ import { join, resolve } from "node:path";
 import { runDoctor, runSetup, runUninstall } from "../scripts/setup.mjs";
 import { readJsonSafe } from "../scripts/core/io.mjs";
 import { readAutoCheckpoint } from "../scripts/governance/handoff-store.mjs";
-import { executeGraphCommand, EXIT } from "../scripts/graph/cli.mjs";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..");
 const FAULT_ONLY = process.env.HSTACK_FAULT_ONLY === "1";
@@ -56,10 +55,13 @@ test("FAULT-1: 손상된 JSON·잘린 체크포인트·초대형 파일 읽기 �
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });
 
-test("FAULT-2: Graph CLI가 원격/클라우드 FS에서 EXIT.UNAVAIL(69)로 fail-closed", () => {
-  const res = executeGraphCommand(["init", "--root", "/tmp/Google Drive/hstack-test"]);
-  assert.equal(res.ok, false);
-  assert.equal(res.exitCode, EXIT.UNAVAIL);
+test("FAULT-2: MCP 서버가 손상된 JSON 줄을 받아도 크래시 없이 정상 줄에 응답", () => {
+  const res = spawnSync(process.execPath, [join(REPO_ROOT, "scripts/mcp/server.mjs")], {
+    input: "{broken\n" + JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) + "\n",
+    encoding: "utf8",
+  });
+  assert.equal(res.status, 0);
+  assert.ok(res.stdout.includes("verify_completion"));
 });
 
 test("FAULT-3: PreToolUse 훅 프로세스가 비정상 입력에도 크래시 없이 JSON 응답 반환", () => {

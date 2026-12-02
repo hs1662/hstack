@@ -14,7 +14,6 @@ import {
   computeWorkspaceKey, listHandoffSnapshots, loadHandoffSnapshot, readAutoCheckpoint, readSessionState,
   recordLanguageCanaryTurn, saveAutoCheckpoint, saveHandoffSnapshot, updateSessionPollutionState,
 } from "../scripts/governance/handoff-store.mjs";
-import { recheckSuspect } from "../scripts/graph/host-bridge.mjs";
 import { createMcpServerHandler } from "../scripts/mcp/server.mjs";
 import { HOSTS, translateHostToolNames } from "../scripts/host/host.mjs";
 import { detectHamTrigger } from "../scripts/ham/plan.mjs";
@@ -154,14 +153,13 @@ test("P2-8 & 심볼릭 링크 차단: 6,000개 미추적 파일도 200건 캡핑
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });
 
-test("P2-11: 자동 경로·MCP·호스트 브리지 출력과 scripts 전체에 '새 세션' 전가 문구 0건", () => {
+test("P2-11: 자동 경로·MCP 출력과 scripts 전체에 '새 세션' 전가 문구 0건", () => {
   const repo = makeGitRepo("p2-11");
   const dataDir = join(repo, ".data");
   try {
     const sid = "s-p2-11";
     const en = "This is a long English response that drifts from Korean language rules for testing.";
     for (let i = 1; i <= 4; i++) recordLanguageCanaryTurn({ conversationId: sid, cwd: repo, dataDir, user: { stepIndex: i }, reply: { content: en } });
-    recheckSuspect({ cwd: repo, sessionId: sid, probe: { probePassed: false }, dataDir });
     const loaded = loadHandoffSnapshot({ cwd: repo, dataDir, gitLedger: readGitLedger(repo) });
     assert.equal(loaded.ok, true);
     assert.doesNotMatch(loaded.formattedText, /새 세션/);

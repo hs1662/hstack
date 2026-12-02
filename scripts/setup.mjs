@@ -1,4 +1,4 @@
-// 계층 4 Setup: setup / doctor (D1~D11 + --live L1~L4) / uninstall 및 양 호스트(Antigravity + Claude Code) 동기화
+// 계층 4 Setup: setup / doctor (D1~D11 + --live L1~L4, 총 15건) / uninstall 및 양 호스트(Antigravity + Claude Code) 동기화
 import { execFileSync, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -93,7 +93,7 @@ export function runDoctor(opts = {}) {
     "scripts/prompt-router.mjs", "scripts/pre-tool-use.mjs", "scripts/pre-tool-gate.mjs",
     "scripts/post-tool-use.mjs", "scripts/post-invocation.mjs", "scripts/stop.mjs",
     "scripts/hooks/claude.mjs", "scripts/mcp/server.mjs",
-    "scripts/graph/cli.mjs", "scripts/ham/plan.mjs", "scripts/setup.mjs",
+    "scripts/ham/plan.mjs", "scripts/setup.mjs",
   ];
   const missingScripts = requiredScripts.filter((p) => !existsSync(join(root, p)));
   add("D5_entrypoints", missingScripts.length === 0, missingScripts.length ? `missing: ${missingScripts.join(",")}` : `${requiredScripts.length} entrypoints ok`);
@@ -127,8 +127,10 @@ export function runDoctor(opts = {}) {
       input: JSON.stringify({ prompt: "[hstack:doctor-probe]", cwd: root }), encoding: "utf8", env: { ...env, HSTACK_DATA_DIR: dataDir },
     });
     add("L1_agy_hook_spawn", agyCli.status === 0 && agyCli.stdout.includes("[hstack:doctor-ok]"), `exit=${agyCli.status}`);
-    const graphCli = spawnSync(process.execPath, [join(root, "scripts/graph/cli.mjs"), "--help"], { encoding: "utf8" });
-    add("L2_graph_cli_spawn", graphCli.status === 0 && graphCli.stdout.includes("integrate"), `exit=${graphCli.status}`);
+    const handoffCli = spawnSync(process.execPath, [join(root, "scripts/mcp/server.mjs"), "--cli", "handoff", "list", "--cwd", root], {
+      encoding: "utf8", env: { ...env, HSTACK_DATA_DIR: dataDir },
+    });
+    add("L2_handoff_cli_spawn", handoffCli.status === 0 && handoffCli.stdout.includes("snapshots"), `exit=${handoffCli.status}`);
     const mcpCli = spawnSync(process.execPath, [join(root, "scripts/mcp/server.mjs")], {
       input: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }) + "\n", encoding: "utf8",
     });
