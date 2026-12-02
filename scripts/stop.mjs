@@ -7,6 +7,7 @@ export function handleStop(rawInput, opts = {}) {
   const input = normalizeHookInput(rawInput, opts.host);
   // 재진입 루프 방지
   if (input.stopHookActive) return {};
+  if (input.host === HOSTS.ANTIGRAVITY && input.terminationReason && input.terminationReason !== "NO_TOOL_CALL") return {};
   const ledger = input.transcriptPath ? readTurnLedger(input.transcriptPath, input.cwd) : null;
   // 비면제 코드 수정이 있는데 완료 검증 게이트(verify_completion)를 통과하지 못한 경우 Stop 차단
   if (ledger?.available && ledger.hasNonExemptWrite) {

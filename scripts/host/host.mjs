@@ -62,6 +62,10 @@ export function normalizeHookInput(raw, explicitHost = null) {
     toolResult: obj.toolResult ?? obj.tool_response ?? obj.result ?? null,
     toolError: obj.error ?? obj.tool_error ?? null,
     stopHookActive: Boolean(obj.stop_hook_active ?? obj.stopHookActive ?? false),
+    terminationReason: typeof obj.terminationReason === "string" ? obj.terminationReason : "",
+    fullyIdle: typeof obj.fullyIdle === "boolean" ? obj.fullyIdle : undefined,
+    continuationActive: Boolean(obj.continuationActive ?? false),
+    executionNum: Number.isFinite(Number(obj.executionNum)) ? Number(obj.executionNum) : undefined,
     raw: obj,
   };
 }
