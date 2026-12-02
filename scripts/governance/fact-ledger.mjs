@@ -34,7 +34,8 @@ export function classifyCommand(cmd) {
 }
 export function isStrictlyReadOnlyShell(cmd) {
   if (typeof cmd !== "string" || !cmd.trim()) return false;
-  const parts = cmd.split(SHELL_CHAIN_RE).map((p) => p.trim()).filter(Boolean);
+  const stripped = cmd.trim().replace(SAFE_REDIRECT_RE, " ").trim();
+  const parts = stripped.split(SHELL_CHAIN_RE).map((p) => p.trim()).filter(Boolean);
   if (!parts.length) return false;
   return parts.every((p) => STRICT_READONLY_SHELL_RE.test(p) && !SHELL_WRITE_HAZARD_RE.test(p));
 }
