@@ -11,18 +11,18 @@ Confirm that `plugin.json`, `.claude-plugin/plugin.json`, and the repository lay
 | Component | Count | Paths |
 | :--- | :--- | :--- |
 | `rules` | 1 | `rules/AGENTS.md` |
-| `hooks` | 1 | `hstack-guard` in `hooks.json` (`PreInvocation`, `PreToolUse`, `PostToolUse`, `PostInvocation`, `Stop`) |
-| `mcpServers` | 1 | `gate` in `mcp_config.json` (`scripts/mcp/server.mjs` exposing `verify_completion`, `manage_handoff`, `ham_plan`) |
+| `hooks` | 1 | `hstack-guard` in `hooks.json` (`PreInvocation`, `PreToolUse`, `PostInvocation`, `Stop`) |
+| `mcpServers` | 1 | `gate` in `mcp_config.json` (`scripts/mcp/server.mjs` exposing `verify_completion`, `manage_handoff`) |
 | `agents` | 3 | `agents/hstack-auditor.md`, `agents/hstack-challenger.md`, `agents/hstack-worker.md` |
-| `skills` | 3 | `skills/ham-mode/SKILL.md`, `skills/handoff/SKILL.md`, `skills/preflight/SKILL.md` |
+| `skills` | 2 | `skills/handoff/SKILL.md`, `skills/preflight/SKILL.md` |
 | `assets` | 1 | `assets/logo.svg` (`256x256` square canvas with rounded badge padding) |
 
 Dual-host Claude Code paths in `.claude-plugin/plugin.json` (`version: "2.0.0"`).
 
-- `.claude-plugin/hooks.json` (`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `Stop` via `scripts/hooks/claude.mjs`)
-- `.claude-plugin/mcp.json` (`gate` with `HSTACK_HOST=claude`, exposing `mcp__plugin_hstack_gate__verify_completion`, `mcp__plugin_hstack_gate__manage_handoff`, `mcp__plugin_hstack_gate__ham_plan`)
+- `.claude-plugin/hooks.json` (`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `Stop` via `scripts/hooks/claude.mjs`)
+- `.claude-plugin/mcp.json` (`gate` with `HSTACK_HOST=claude`, exposing `mcp__plugin_hstack_gate__verify_completion`, `mcp__plugin_hstack_gate__manage_handoff`)
 - `.claude-plugin/agents/` (`hstack-auditor.md`, `hstack-challenger.md`, `hstack-worker.md`)
-- `skills/` (registered on Claude Code as `hstack:ham-mode`, `hstack:handoff`, `hstack:preflight`)
+- `skills/` (registered on Claude Code as `hstack:handoff`, `hstack:preflight`)
 
 Runtime modules under `scripts/` (Node.js 18+ ESM, zero external npm dependencies).
 
@@ -30,9 +30,9 @@ Runtime modules under `scripts/` (Node.js 18+ ESM, zero external npm dependencie
 | :--- | :--- | :--- |
 | Core | 2 | `scripts/core/io.mjs`, `scripts/core/guard.mjs` |
 | Host | 2 | `scripts/host/host.mjs`, `scripts/hooks/claude.mjs` |
-| Governance | 4 | `scripts/governance/constants.mjs`, `scripts/governance/fact-ledger.mjs`, `scripts/governance/handoff-store.mjs`, `scripts/governance/decide-gate.mjs` |
-| Hooks and MCP | 7 | `scripts/prompt-router.mjs`, `scripts/pre-tool-use.mjs`, `scripts/pre-tool-gate.mjs`, `scripts/post-tool-use.mjs`, `scripts/post-invocation.mjs`, `scripts/stop.mjs`, `scripts/mcp/server.mjs` |
-| HAM and Setup | 3 | `scripts/ham/plan.mjs`, `scripts/ham/cross-audit.mjs`, `scripts/setup.mjs` |
+| Governance | 5 | `scripts/governance/constants.mjs`, `scripts/governance/fact-ledger.mjs`, `scripts/governance/handoff-store.mjs`, `scripts/governance/decide-gate.mjs`, `scripts/governance/tree-receipt.mjs` |
+| Hooks and MCP | 6 | `scripts/prompt-router.mjs`, `scripts/pre-tool-use.mjs`, `scripts/pre-tool-gate.mjs`, `scripts/post-invocation.mjs`, `scripts/stop.mjs`, `scripts/mcp/server.mjs` |
+| Setup | 1 | `scripts/setup.mjs` |
 
 ## Pre-publish validation checklist
 
@@ -46,7 +46,7 @@ Run every check from the repository root before pushing `main` or a release tag.
    env -u PLUGIN_DATA -u PLUGIN_ROOT node test/tiers.mjs fault
    ```
 
-2. Run strict Antigravity plugin validation and confirm exit code `0`, `"findings": []`, and `skills: 3`.
+2. Run strict Antigravity plugin validation and confirm exit code `0`, `"findings": []`, and `skills: 2`.
 
    ```sh
    agy plugin validate --strict --json .

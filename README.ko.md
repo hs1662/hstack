@@ -11,20 +11,30 @@
 | 구분 | 개수 | 경로와 내용 |
 | --- | --- | --- |
 | 규칙 | 1 | `rules/AGENTS.md` (한국어 사고·화면 표시·응답 및 완료 검증 규칙) |
-| 훅 이벤트 | Antigravity 5종 / Claude Code 6종 | Antigravity `hooks.json`(`PreInvocation`, `PreToolUse`, `PostToolUse`, `PostInvocation`, `Stop`), Claude Code `.claude-plugin/hooks.json`(`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `Stop`) |
-| MCP 도구 | 3 | `scripts/mcp/server.mjs` (`verify_completion`, `manage_handoff`, `ham_plan`) |
+| 훅 이벤트 | Antigravity 4종 / Claude Code 4종 | Antigravity `hooks.json`(`PreInvocation`, `PreToolUse`, `PostInvocation`, `Stop`), Claude Code `.claude-plugin/hooks.json`(`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `Stop`) |
+| MCP 도구 | 2 | `scripts/mcp/server.mjs` (`verify_completion`, `manage_handoff`) |
 | 에이전트 | 3 | `hstack-auditor`(읽기 전용 독립 감사), `hstack-challenger`(적대적 사전 검토), `hstack-worker`(격리 작업자) |
-| 스킬 | 3 | `skills/preflight/SKILL.md`, `skills/ham-mode/SKILL.md`, `skills/handoff/SKILL.md` |
+| 스킬 | 2 | `skills/preflight/SKILL.md`, `skills/handoff/SKILL.md` |
 
 ## 3. 한 턴의 작동 흐름
 
 ```mermaid
 flowchart TD
-    A["프롬프트 라우터 (PreInvocation / UserPromptSubmit)"] --> B["PreToolUse 게이트 (서킷브레이커 / 강제 위임)"]
-    B --> C["도구 실행 및 PostToolUse 기록"]
-    C --> D["PostInvocation (언어 가드 / HAM 영수증)"]
-    D --> E["Stop 훅 및 완료 검증 게이트 (verify_completion)"]
+    A["턴 시작 (PreInvocation / UserPromptSubmit): 작업 트리 기준선 기록"] --> B["PreToolUse 게이트: 검증 트리 스냅샷 기록 및 서킷브레이커"]
+    B --> C["도구 실행 (PostToolUse 훅 미등록)"]
+    C --> D["PostInvocation: 한국어 응답 점검"]
+    D --> E["Stop 훅 및 verify_completion: 검증 트리 영수증 대조·3회 상한 차단"]
 ```
+
+## 3.1 턴 시작 기준선·Stop 판정·영수증 결속 및 알려진 한계
+
+- **턴 시작 기준선**: Antigravity는 `PreInvocation`(`invocationNum === 0`)에서 마지막 `USER_INPUT`의 `step_index`가 바뀔 때 기준선을 교체한다. Claude Code는 `<task-notification>`으로 시작하지 않는 `UserPromptSubmit`마다 기준선을 교체한다.
+- **영수증 결속**: `PreToolUse`는 검증 셸 명령에 대해 실제 `conversationId`와 Claude `toolUseId` 또는 Antigravity `stepIdx` 키로 작업 트리 지문을 기록한다. `verify_completion`은 현재 트리가 마지막 통과 검증 기록 트리와 같을 때만 영수증을 발급하고, 다르면 `R6`으로 반려한다.
+- **Stop 판정**: Antigravity 워커 Stop은 부모 기준선을 건드리지 않고 허용한다. 비유휴 Stop(`fullyIdle: false` 또는 실행 중 백그라운드 작업) 뒤에는 기준선을 보존하고, 미검증 변경은 같은 턴에서 3회까지 차단한 뒤 4번째에 경고와 함께 해제한다. 대화별 `git-objects` 디렉터리는 기준선 삭제·교체 시 함께 정리된다.
+- **알려진 한계**:
+  - 헤드리스 `--json-schema` 실행은 게이트되지 않는다.
+  - 서브모듈 내부 변경은 감지되지 않는다.
+  - 테스트가 추적 파일을 바꾸면 영수증이 거부된다.
 
 ## 4. 스킬 3개의 역할과 상호 관계
 

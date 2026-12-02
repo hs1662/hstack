@@ -11,20 +11,30 @@
 | Category | Count | Paths and Roles |
 | --- | --- | --- |
 | Rules | 1 | `rules/AGENTS.md` (Korean thinking, UI text, response, and completion-verification rules) |
-| Hook events | Antigravity 5 / Claude Code 6 | Antigravity `hooks.json` (`PreInvocation`, `PreToolUse`, `PostToolUse`, `PostInvocation`, `Stop`), Claude Code `.claude-plugin/hooks.json` (`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `Stop`) |
-| MCP tools | 3 | `scripts/mcp/server.mjs` (`verify_completion`, `manage_handoff`, `ham_plan`) |
+| Hook events | Antigravity 4 / Claude Code 4 | Antigravity `hooks.json` (`PreInvocation`, `PreToolUse`, `PostInvocation`, `Stop`), Claude Code `.claude-plugin/hooks.json` (`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `Stop`) |
+| MCP tools | 2 | `scripts/mcp/server.mjs` (`verify_completion`, `manage_handoff`) |
 | Agents | 3 | `hstack-auditor` (read-only independent audit), `hstack-challenger` (adversarial preflight review), `hstack-worker` (isolated worker) |
-| Skills | 3 | `skills/preflight/SKILL.md`, `skills/ham-mode/SKILL.md`, `skills/handoff/SKILL.md` |
+| Skills | 2 | `skills/preflight/SKILL.md`, `skills/handoff/SKILL.md` |
 
 ## 3. Single-Turn Execution Flow
 
 ```mermaid
 flowchart TD
-    A["Prompt Router (PreInvocation / UserPromptSubmit)"] --> B["PreToolUse Gate (Circuit Breaker / Mandatory Delegation)"]
-    B --> C["Tool Execution and PostToolUse Logging"]
-    C --> D["PostInvocation (Language Guard / HAM Receipt)"]
-    D --> E["Stop Hook and Completion Verification Gate (verify_completion)"]
+    A["Turn Start (PreInvocation / UserPromptSubmit): Record turn baseline fingerprint"] --> B["PreToolUse Gate: Record verification tree snapshot and check circuit breaker"]
+    B --> C["Tool Execution (no PostToolUse hook overhead)"]
+    C --> D["PostInvocation: Language guard"]
+    D --> E["Stop Hook & verify_completion: Match verified tree receipt or block up to 3 times"]
 ```
+
+## 3.1 Turn Baseline, Tree Receipt, and Known Limitations
+
+- **Turn-start baseline**: Antigravity records or replaces the baseline fingerprint on `PreInvocation` (`invocationNum === 0`) when the last `USER_INPUT` step index advances. Claude Code replaces the baseline on `UserPromptSubmit` unless the prompt starts with `<task-notification>`.
+- **Receipt binding**: `PreToolUse` records a worktree fingerprint keyed by `(conversationId, toolUseId)` on Claude or `(conversationId, stepIdx)` on Antigravity for verification commands. `verify_completion` issues a receipt only when the current worktree matches that recorded tree, and rejects mismatches under `R6`.
+- **Stop judgment**: `Stop` skips Antigravity subagent workers (`rootConversationId && conversationId !== rootConversationId`), keeps the baseline across non-idle stops (`fullyIdle: false` or running background tasks), blocks unverified tree changes up to 3 times before releasing with a warning, and cleans up per-conversation object directories when clearing or replacing a baseline.
+- **Known limitations**:
+  - Headless `--json-schema` runs are not gated.
+  - Changes inside nested git submodules are not detected in the worktree fingerprint.
+  - `verify_completion` rejects issuing a receipt if verification commands modify git-tracked files.
 
 ## 4. Roles and Relationship of the 3 Skills
 
