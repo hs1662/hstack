@@ -620,3 +620,75 @@ test("회귀(응급④): Antigravity RUNNING 백그라운드 task id -> SYSTEM_M
     assert.equal(nextTurn.verificationCommands.length, 0);
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });
+
+test("회귀(응급⑤): fast_run_checks commands[] 항목별 표지 매칭(PASS/FAIL/TIMEOUT/미대응)", () => {
+  const repo = makeGitRepo("run-checks");
+  try {
+    const tp = join(repo, "run-checks.jsonl");
+    const rows = [
+      { step_index: 0, type: "USER_INPUT", content: "묶음 검증" },
+      // 1. compact 혼합 포맷: 1개 PASS + 1개 FAIL(exit 1) + 이중 직렬화 commands
+      {
+        step_index: 1, type: "PLANNER_RESPONSE", content: "혼합",
+        tool_calls: [{
+          name: "mcp_agy-fast_fast_run_checks",
+          args: {
+            commands: JSON.stringify([
+              { name: "p10", command: "node --test test/p10.test.mjs" },
+              { name: "p4", command: "node --test test/p4.test.mjs" },
+            ]),
+          },
+        }],
+      },
+      {
+        step_index: 2, type: "GENERIC", status: "DONE",
+        content: [
+          "Checks: 1/2 passed, 1 failed (wall: 16594ms)",
+          "",
+          "- [PASS 14426ms] p10 (`node --test test/p10.test.mjs`): # tests 24 | # suites 5",
+          "",
+          "## [FAIL (exit 1) 14385ms] p4",
+          "$ node --test test/p4.test.mjs",
+        ].join("\n"),
+      },
+      // 2. full 포맷 PASS + TIMEOUT + 표지 미대응 항목(미확정)
+      {
+        step_index: 3, type: "PLANNER_RESPONSE", content: "추가",
+        tool_calls: [{
+          name: "mcp_agy-fast_fast_run_checks",
+          args: {
+            commands: [
+              { name: "fast", command: "node test/tiers.mjs fast" },
+              { name: "slow", command: "pytest" },
+              { name: "missing-marker", command: "go test ./..." },
+            ],
+          },
+        }],
+      },
+      {
+        step_index: 4, type: "GENERIC", status: "DONE",
+        content: [
+          "Checks: 1/2 passed, 1 failed (wall: 3000ms)",
+          "",
+          "## [PASS] fast (1200ms)",
+          "$ node test/tiers.mjs fast",
+          "",
+          "## [TIMEOUT] slow (60000ms)",
+          "$ pytest",
+        ].join("\n"),
+      },
+    ];
+    writeFileSync(tp, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+    const ledger = readTurnLedger(tp, repo);
+    assert.deepEqual(ledger.verificationCommands.map((v) => v.command), [
+      "node --test test/p10.test.mjs",
+      "node test/tiers.mjs fast",
+    ]);
+    assert.deepEqual(ledger.failedCommands.map((f) => f.command), [
+      "node --test test/p4.test.mjs",
+      "pytest",
+    ]);
+    assert.equal(ledger.turnVerifyFailures, 2);
+    assert.equal(ledger.lastVerifyStepIndex, 4);
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});
