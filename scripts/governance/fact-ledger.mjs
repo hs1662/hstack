@@ -125,6 +125,27 @@ export function parseAgyCommandExitCode(out) {
   const m = AGY_EXIT_CODE_RE.exec(header);
   return m ? Number(m[1]) : null;
 }
+const RUN_CHECKS_HEADING_RE = /^## \[(PASS|FAIL|TIMEOUT|NOT RUN)[^\]]*\]\s+(.+?)(?:\s+\(\d+(?:\.\d+)?m?s\))?\s*$/;
+const RUN_CHECKS_COMPACT_RE = /^- \[(PASS|FAIL|TIMEOUT|NOT RUN)[^\]]*\]\s+(.+?)(?:\s+\(`([^`]+)`\))?(?::.*)?\s*$/;
+export function parseRunChecksItems(out) {
+  const lines = String(out ?? "").split(/\r?\n/);
+  const items = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const hm = RUN_CHECKS_HEADING_RE.exec(line);
+    if (hm) {
+      const next = lines[i + 1] ?? "";
+      const cmd = next.startsWith("$ ") ? next.slice(2).trim() : "";
+      items.push({ status: hm[1], label: hm[2].trim(), cmd });
+      continue;
+    }
+    const cm = RUN_CHECKS_COMPACT_RE.exec(line);
+    if (cm) {
+      items.push({ status: cm[1], label: cm[2].trim(), cmd: cm[3] ? cm[3].trim() : "" });
+    }
+  }
+  return items;
+}
 // Antigravity JSONL 트랜스크립트 정규화
 function parseAgyTranscript(transcriptPath) {
   if (!transcriptPath || !existsSync(transcriptPath)) return null;
@@ -362,23 +383,48 @@ export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
       const out = String(ev.content ?? "");
       if (failed && !/denied by pre-tool hook/i.test(ev.error ?? "")) base.turnToolFailures++;
       if (SHELL_TOOL_NAMES.has(toolName)) {
-        const cmd = String(meta?.args?.CommandLine ?? meta?.args?.command ?? "");
-        const kind = classifyCommand(cmd);
-        if (loaded.host === "antigravity" && toolName === "run_command") {
-          if (ev.status === "RUNNING") {
-            const tm = AGY_BG_TASK_ID_RE.exec(out);
-            if (tm) bgTasks.set(tm[1], { cmd, kind, turnIndex: base.turnIndex });
-          } else if (ev.status === "INVALID") {
-            // 미확정
-          } else if (failed) {
-            applyShellOutcome(cmd, kind, "fail", ev.stepIndex);
+        if (toolName === "mcp_agy-fast_fast_run_checks" && Array.isArray(meta?.args?.commands)) {
+          const cmds = meta.args.commands;
+          if (failed) {
+            for (const c of cmds) {
+              const cmdStr = String(c?.command ?? "");
+              if (cmdStr) applyShellOutcome(cmdStr, classifyCommand(cmdStr), "fail", ev.stepIndex);
+            }
           } else if (ev.status === "DONE") {
-            const exitCode = parseAgyCommandExitCode(out);
-            if (exitCode === 0) applyShellOutcome(cmd, kind, "pass", ev.stepIndex);
-            else if (exitCode !== null) applyShellOutcome(cmd, kind, "fail", ev.stepIndex);
+            const items = parseRunChecksItems(out);
+            const used = new Set();
+            for (const c of cmds) {
+              const cmdStr = String(c?.command ?? "").trim();
+              const label = String(c?.name ?? "").trim();
+              if (!cmdStr) continue;
+              let matchIdx = label ? items.findIndex((it, idx) => !used.has(idx) && it.label === label) : -1;
+              if (matchIdx < 0) matchIdx = items.findIndex((it, idx) => !used.has(idx) && (it.label === cmdStr || it.cmd === cmdStr));
+              if (matchIdx < 0) continue;
+              used.add(matchIdx);
+              const matched = items[matchIdx];
+              const kind = classifyCommand(cmdStr);
+              applyShellOutcome(cmdStr, kind, matched.status === "PASS" ? "pass" : "fail", ev.stepIndex);
+            }
           }
         } else {
-          applyShellOutcome(cmd, kind, failed ? "fail" : "pass", ev.stepIndex);
+          const cmd = String(meta?.args?.CommandLine ?? meta?.args?.command ?? "");
+          const kind = classifyCommand(cmd);
+          if (loaded.host === "antigravity" && toolName === "run_command") {
+            if (ev.status === "RUNNING") {
+              const tm = AGY_BG_TASK_ID_RE.exec(out);
+              if (tm) bgTasks.set(tm[1], { cmd, kind, turnIndex: base.turnIndex });
+            } else if (ev.status === "INVALID") {
+              // 미확정
+            } else if (failed) {
+              applyShellOutcome(cmd, kind, "fail", ev.stepIndex);
+            } else if (ev.status === "DONE") {
+              const exitCode = parseAgyCommandExitCode(out);
+              if (exitCode === 0) applyShellOutcome(cmd, kind, "pass", ev.stepIndex);
+              else if (exitCode !== null) applyShellOutcome(cmd, kind, "fail", ev.stepIndex);
+            }
+          } else {
+            applyShellOutcome(cmd, kind, failed ? "fail" : "pass", ev.stepIndex);
+          }
         }
       } else if (VERIFICATION_TOOL_NAMES.has(toolName)) {
         base.lastGateStepIndex = ev.stepIndex;
