@@ -765,3 +765,94 @@ test("회귀(P1): fast_run_checks 동일 라벨 중복 표지 중 비-PASS가 �
     }
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });
+
+test("회귀(P2): Claude Code 백그라운드 셸 시작 결과 미확정 및 task-notification 완료 판독", () => {
+  const repo = makeGitRepo("p2-claude-bg-shell");
+  try {
+    const sid = "p2-claude";
+    const started = "Command running in background with ID: bimx20zxc. Output is being written to: /tmp/x.output. You will be notified when it completes.";
+    const mk = (name, extraRows) => {
+      const tp = join(repo, `${name}.jsonl`);
+      writeFileSync(tp, [
+        { type: "user", sessionId: sid, message: { role: "user", content: "고쳐줘" } },
+        { type: "assistant", sessionId: sid, uuid: "a1", message: { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "Edit", input: { file_path: "src/app.mjs", old_string: "1", new_string: "2" } }] } },
+        { type: "user", sessionId: sid, toolUseResult: {}, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] } },
+        ...extraRows,
+      ].map((r) => JSON.stringify(r)).join("\n") + "\n");
+      return readTurnLedger(tp, repo);
+    };
+    const bash = (id, input) => ({ type: "assistant", sessionId: sid, uuid: `u-${id}`, message: { role: "assistant", content: [{ type: "tool_use", id, name: "Bash", input }] } });
+    const res = (id, content, isError = false) => ({ type: "user", sessionId: sid, toolUseResult: {}, message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content, is_error: isError }] } });
+    const notice = (id, status, summary, prefix = "") => ({
+      type: "user", sessionId: sid,
+      origin: { kind: "task-notification", producer: "session-task", runId: "r1" },
+      message: { role: "user", content: `${prefix}<task-notification>\n<task-id>b0tn9d1az</task-id>\n<tool-use-id>${id}</tool-use-id>\n<status>${status}</status>\n<summary>${summary}</summary>\n</task-notification>` },
+    });
+
+    // 1. 시작 결과만 있을 때는 미확정(통과 0건, 실패 0건)
+    const onlyStart = mk("started", [bash("t2", { command: "npm test", run_in_background: true }), res("t2", started)]);
+    assert.deepEqual(onlyStart.verificationCommands, []);
+    assert.deepEqual(onlyStart.failedCommands, []);
+
+    // 2. completed + exit code 0 알림 도착 시 통과
+    const passed = mk("pass", [
+      bash("t2", { command: "npm test", run_in_background: true }),
+      res("t2", started),
+      notice("t2", "completed", 'Background command "npm test" completed (exit code 0)'),
+    ]);
+    assert.deepEqual(passed.verificationCommands.map((v) => v.command), ["npm test"]);
+    assert.deepEqual(passed.failedCommands, []);
+
+    // 3. 실제 기록 형식의 failed 알림 및 SYSTEM NOTIFICATION 프리픽스 변형 -> 실패
+    const failed1 = mk("fail1", [
+      bash("t2", { command: "npm test", run_in_background: true }),
+      res("t2", started),
+      notice("t2", "failed", 'Background command "npm test" failed with exit code 1'),
+    ]);
+    assert.deepEqual(failed1.verificationCommands, []);
+    assert.deepEqual(failed1.failedCommands.map((f) => f.command), ["npm test"]);
+    assert.equal(failed1.turnVerifyFailures, 1);
+
+    const failed2 = mk("fail2", [
+      bash("t2", { command: "npm test", run_in_background: true }),
+      res("t2", started),
+      notice("t2", "failed", 'Background command "npm test" failed with exit code 143', "[SYSTEM NOTIFICATION - NOT USER INPUT]\n"),
+    ]);
+    assert.deepEqual(failed2.verificationCommands, []);
+    assert.equal(failed2.turnVerifyFailures, 1);
+
+    // 4. stopped 알림 -> 실패
+    const stopped = mk("stopped", [
+      bash("t2", { command: "npm test", run_in_background: true }),
+      res("t2", started),
+      notice("t2", "stopped", "Background shell command didn't finish before the previous session ended"),
+    ]);
+    assert.deepEqual(stopped.verificationCommands, []);
+    assert.equal(stopped.turnVerifyFailures, 1);
+
+    // 5. completed지만 exit code 0이 없는 경우 -> 실패
+    const noExit0 = mk("no-exit0", [
+      bash("t2", { command: "npm test", run_in_background: true }),
+      res("t2", started),
+      notice("t2", "completed", 'Background command "npm test" completed (exit code 2)'),
+    ]);
+    assert.deepEqual(noExit0.verificationCommands, []);
+    assert.equal(noExit0.turnVerifyFailures, 1);
+
+    // 6. 다음 턴에 도착한 이전 턴 알림 무시
+    const nextTurn = mk("next-turn", [
+      bash("t2", { command: "npm test", run_in_background: true }),
+      res("t2", started),
+      { type: "user", sessionId: sid, message: { role: "user", content: "다음 턴" } },
+      notice("t2", "completed", 'Background command "npm test" completed (exit code 0)'),
+    ]);
+    assert.deepEqual(nextTurn.verificationCommands, []);
+    assert.deepEqual(nextTurn.failedCommands, []);
+
+    // 7. 포그라운드 Bash는 기존대로 즉시 판독 유지
+    const fgPass = mk("fg-pass", [bash("t2", { command: "npm test" }), res("t2", "ok", false)]);
+    const fgFail = mk("fg-fail", [bash("t2", { command: "npm test" }), res("t2", "1 failing", true)]);
+    assert.equal(fgPass.verificationCommands.length, 1);
+    assert.equal(fgFail.turnVerifyFailures, 1);
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});
