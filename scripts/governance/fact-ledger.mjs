@@ -11,7 +11,7 @@ import {
 } from "./constants.mjs";
 import {
   extractFilePathsFromToolArgs, findSubagentType,
-  normalizeToolName, parseClaudeTranscript,
+  MAX_TRANSCRIPT_BYTES, normalizeToolName, parseClaudeTranscript,
 } from "../host/host.mjs";
 const VERIFY_CMD_RE = /\b(node\s+--test|npm\s+(?:run\s+)?(?:test|lint|check|typecheck|build)|pnpm\s+(?:run\s+)?(?:test|lint|check|typecheck|build)|yarn\s+(?:test|lint|check|typecheck|build)|pytest|vitest|jest|mocha|cargo\s+(?:test|check|clippy|build)|go\s+(?:test|vet|build)|tsc\b|eslint\b|ruff\b|mypy\b|flake8\b|phpunit|rspec|gradle\s+test|mvn\s+test|make\s+(?:test|check)|tiers\.mjs)\b/i;
 const STRICT_READONLY_SHELL_RE = /^\s*(?:git\s+(?:status|diff|log|show|branch|rev-parse|ls-files|remote|tag|describe|blame|grep|shortlog)\b|ls\b|cat\b|head\b|tail\b|wc\b|stat\b|file\b|pwd\b|which\b|env\b|printenv\b|id\b|whoami\b|uname\b|rg\b|grep\b|find\b|du\b|df\b|ps\b|ss\b|systemctl\s+(?:status|is-active|list-units|list-unit-files)\b|journalctl\b|node\s+-v\b|node\s+--version\b)/i;
@@ -152,7 +152,7 @@ function parseAgyTranscript(transcriptPath) {
   let raw = "";
   try {
     const st = statSync(transcriptPath);
-    if (!st.isFile() || st.size > 24 * 1024 * 1024) return { available: false, events: [] };
+    if (!st.isFile() || st.size > MAX_TRANSCRIPT_BYTES) return { available: false, events: [] };
     raw = readFileSync(transcriptPath, "utf8");
   } catch { return null; }
   const events = [];
@@ -218,20 +218,25 @@ function parseAgyTranscript(transcriptPath) {
   }
   return { available: events.length > 0, events };
 }
-export function loadTranscriptEvents(transcriptPath) {
-  if (!transcriptPath || typeof transcriptPath !== "string" || !existsSync(transcriptPath)) {
-    return { available: false, events: [], host: "unknown" };
-  }
-  let targetPath = transcriptPath;
-  if (basename(transcriptPath) === "transcript.jsonl") {
-    const fullPath = join(dirname(transcriptPath), "transcript_full.jsonl");
-    if (existsSync(fullPath) && !isSymlink(fullPath)) targetPath = fullPath;
-  }
+function readSingleTranscript(targetPath) {
   const claude = parseClaudeTranscript(targetPath);
   if (claude !== null) return { ...claude, host: "claude" };
   const agy = parseAgyTranscript(targetPath);
   if (agy !== null) return { ...agy, host: "antigravity" };
   return { available: false, events: [], host: "unknown" };
+}
+export function loadTranscriptEvents(transcriptPath) {
+  if (!transcriptPath || typeof transcriptPath !== "string" || !existsSync(transcriptPath)) {
+    return { available: false, events: [], host: "unknown" };
+  }
+  if (basename(transcriptPath) === "transcript.jsonl") {
+    const fullPath = join(dirname(transcriptPath), "transcript_full.jsonl");
+    if (existsSync(fullPath) && !isSymlink(fullPath)) {
+      const fullRes = readSingleTranscript(fullPath);
+      if (fullRes.available) return fullRes;
+    }
+  }
+  return readSingleTranscript(transcriptPath);
 }
 function createEmptyLedger(cwd) {
   return {
