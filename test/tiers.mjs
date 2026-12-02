@@ -11,11 +11,13 @@ const TIERS = {
     "guard-and-host.test.mjs",
     "governance-gate.test.mjs",
     "autonomous-context.test.mjs",
+    "tree-receipt.test.mjs",
   ],
   full: [
     "guard-and-host.test.mjs",
     "governance-gate.test.mjs",
     "autonomous-context.test.mjs",
+    "tree-receipt.test.mjs",
     "setup-and-fault.test.mjs",
   ],
   fault: [
