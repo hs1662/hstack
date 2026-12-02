@@ -229,15 +229,25 @@ function readSingleTranscript(targetPath) {
   return { available: false, events: [], host: "unknown" };
 }
 export function loadTranscriptEvents(transcriptPath) {
-  if (!transcriptPath || typeof transcriptPath !== "string" || !existsSync(transcriptPath)) {
+  if (!transcriptPath || typeof transcriptPath !== "string") {
     return { available: false, events: [], host: "unknown" };
   }
-  if (basename(transcriptPath) === "transcript.jsonl") {
-    const fullPath = join(dirname(transcriptPath), "transcript_full.jsonl");
+  const name = basename(transcriptPath);
+  if (name === "transcript.jsonl" || name === "transcript_full.jsonl") {
+    const dir = dirname(transcriptPath);
+    const fullPath = join(dir, "transcript_full.jsonl");
+    const shortPath = join(dir, "transcript.jsonl");
     if (existsSync(fullPath) && !isSymlink(fullPath)) {
       const fullRes = readSingleTranscript(fullPath);
       if (fullRes.available) return fullRes;
     }
+    if (existsSync(shortPath) && !isSymlink(shortPath)) {
+      return readSingleTranscript(shortPath);
+    }
+    return { available: false, events: [], host: "unknown" };
+  }
+  if (!existsSync(transcriptPath) || isSymlink(transcriptPath)) {
+    return { available: false, events: [], host: "unknown" };
   }
   return readSingleTranscript(transcriptPath);
 }
