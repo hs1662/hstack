@@ -93,7 +93,7 @@ export function runDoctor(opts = {}) {
     "scripts/prompt-router.mjs", "scripts/pre-tool-use.mjs", "scripts/pre-tool-gate.mjs",
     "scripts/post-tool-use.mjs", "scripts/post-invocation.mjs", "scripts/stop.mjs",
     "scripts/hooks/claude.mjs", "scripts/mcp/server.mjs",
-    "scripts/ham/plan.mjs", "scripts/setup.mjs",
+    "scripts/setup.mjs",
   ];
   const missingScripts = requiredScripts.filter((p) => !existsSync(join(root, p)));
   add("D5_entrypoints", missingScripts.length === 0, missingScripts.length ? `missing: ${missingScripts.join(",")}` : `${requiredScripts.length} entrypoints ok`);
@@ -114,7 +114,7 @@ export function runDoctor(opts = {}) {
   const mcp = createMcpServerHandler({ cwd: root, dataDir });
   const toolsList = mcp.handleMessage({ jsonrpc: "2.0", id: 1, method: "tools/list" });
   const toolNames = (toolsList?.result?.tools ?? []).map((t) => t.name);
-  add("D10_mcp_tools", ["verify_completion", "manage_handoff", "ham_plan"].every((t) => toolNames.includes(t)), toolNames.join(","));
+  add("D10_mcp_tools", ["verify_completion", "manage_handoff"].every((t) => toolNames.includes(t)), toolNames.join(","));
   const claudeHookCheck = spawnSync(process.execPath, [join(root, "scripts/hooks/claude.mjs"), "UserPromptSubmit"], {
     input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "doc", cwd: root, prompt: "[hstack:doctor-probe]" }),
     encoding: "utf8", env: { ...env, HSTACK_DATA_DIR: dataDir },

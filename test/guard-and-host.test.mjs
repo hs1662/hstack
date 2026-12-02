@@ -82,12 +82,12 @@ test("보안 불변식 2: 1회용 MCP 세션 토큰(SHA-256·권한·선행 삭�
     assert.equal(consumeMcpContext("manage_handoff", wrongTok, dir), null);
     assert.equal(consumeMcpContext("verify_completion", wrongTok, dir), null);
     // 만료 토큰은 false 반환 (유효하지 않은 토큰 null과 구분)
-    const expToken = issueMcpContext("ham_plan", sess, dir);
+    const expToken = issueMcpContext("manage_handoff", sess, dir);
     const oldTime = new Date(Date.now() - 40 * 60_000);
     const ctxDir = join(dir, "mcp-context");
     const hashPath = join(ctxDir, createHash("sha256").update(expToken).digest("hex"));
     utimesSync(hashPath, oldTime, oldTime);
-    assert.equal(consumeMcpContext("ham_plan", expToken, dir), false);
+    assert.equal(consumeMcpContext("manage_handoff", expToken, dir), false);
     // 권한 0o777로 오염된 디렉터리는 거부
     chmodSync(ctxDir, 0o777);
     assert.throws(() => issueMcpContext("verify_completion", sess, dir));

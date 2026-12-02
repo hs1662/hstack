@@ -1,4 +1,4 @@
-// 계층 3 MCP 서버: verify_completion, manage_handoff, ham_plan (stdio JSON-RPC 2.0 + 핸들러 직접 테스트 지원)
+// 계층 3 MCP 서버: verify_completion, manage_handoff (stdio JSON-RPC 2.0 + 핸들러 직접 테스트 지원)
 import { createInterface } from "node:readline";
 import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,7 +13,6 @@ import {
   readAutoCheckpoint, readSessionState, saveAutoCheckpoint, saveHandoffSnapshot, setHandoffPin,
 } from "../governance/handoff-store.mjs";
 import { decideVerificationGate } from "../governance/decide-gate.mjs";
-import { runHamPlan } from "../ham/plan.mjs";
 const SERVER_INFO = { name: "hstack-gate", version: "2.0.0" };
 const TOOLS = [
   {
@@ -45,19 +44,6 @@ const TOOLS = [
         remaining_tasks: { type: "array", items: { type: "string" } },
         failed_approaches: { type: "array", items: { type: "string" } },
         open_risks: { type: "array", items: { type: "string" } },
-        _hstack_context_token: { type: "string" },
-      },
-    },
-  },
-  {
-    name: "ham_plan",
-    description: "ham-mode 계획을 검증·저장하고 오라클 고정과 수렴 판정을 기록한다.",
-    inputSchema: {
-      type: "object",
-      required: ["action"],
-      properties: {
-        action: { type: "string", enum: ["plan", "pin", "converge"] },
-        quark: { type: "object" }, unit: { type: "string" }, run_id: { type: "string" },
         _hstack_context_token: { type: "string" },
       },
     },
@@ -140,10 +126,6 @@ export function createMcpServerHandler(defaults = {}) {
         return textResult(JSON.stringify(res, null, 2), false, ctx.host);
       }
       return textResult(`지원하지 않는 manage_handoff action: ${action}`, true, ctx.host);
-    }
-    if (name === "ham_plan") {
-      const res = runHamPlan({ action: args.action, quark: args.quark, unit: args.unit, runId: args.run_id, cwd: ctx.cwd, conversationId: ctx.conversationId, dataDir: ctx.dataDir });
-      return textResult(JSON.stringify(res, null, 2), !res.ok, ctx.host);
     }
     return textResult(`알 수 없는 도구: ${name}`, true, ctx.host);
   }

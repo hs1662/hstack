@@ -10,7 +10,7 @@ import { ALL_HSTACK_MCP_TOOLS, VERIFICATION_TOOL_NAMES } from "../governance/con
 export const HOSTS = Object.freeze({ ANTIGRAVITY: "antigravity", CLAUDE: "claude" });
 const MCP_CTX_TTL_MS = 30 * 60_000;
 const MCP_CTX_MAX_LIVE = 1024;
-const MCP_ALLOWED_SHORT = new Set(["verify_completion", "manage_handoff", "ham_plan"]);
+const MCP_ALLOWED_SHORT = new Set(["verify_completion", "manage_handoff"]);
 const ownedByCurrentUid = (st) => !process.getuid || st.uid === process.getuid();
 const isFreshMtime = (mtimeMs) => Math.abs(Date.now() - mtimeMs) < MCP_CTX_TTL_MS;
 export const CLAUDE_TO_AGY_TOOL = Object.freeze({
@@ -20,14 +20,12 @@ export const CLAUDE_TO_AGY_TOOL = Object.freeze({
   AskUserQuestion: "ask_question",
   mcp__plugin_hstack_gate__verify_completion: "mcp_hstack_gate_verify_completion",
   mcp__plugin_hstack_gate__manage_handoff: "mcp_hstack_gate_manage_handoff",
-  mcp__plugin_hstack_gate__ham_plan: "mcp_hstack_gate_ham_plan",
 });
 export const AGY_TO_CLAUDE_TOOL = Object.freeze({
   invoke_subagent: "Agent", run_command: "Bash", edit_file: "Edit", write_file: "Write",
   read_file: "Read", update_steps: "TodoWrite", ask_question: "AskUserQuestion",
   mcp_hstack_gate_verify_completion: "mcp__plugin_hstack_gate__verify_completion",
   mcp_hstack_gate_manage_handoff: "mcp__plugin_hstack_gate__manage_handoff",
-  mcp_hstack_gate_ham_plan: "mcp__plugin_hstack_gate__ham_plan",
 });
 export function normalizeToolName(name) {
   if (typeof name !== "string") return "";
@@ -74,7 +72,6 @@ export function translateHostToolNames(text, host = HOSTS.ANTIGRAVITY) {
     .replace(/`invoke_subagent`/g, "`Agent`").replace(/\binvoke_subagent\b/g, "Agent")
     .replace(/`mcp_hstack_gate_verify_completion`/g, "`mcp__plugin_hstack_gate__verify_completion`")
     .replace(/`mcp_hstack_gate_manage_handoff`/g, "`mcp__plugin_hstack_gate__manage_handoff`")
-    .replace(/`mcp_hstack_gate_ham_plan`/g, "`mcp__plugin_hstack_gate__ham_plan`")
     .replace(/`run_command`/g, "`Bash`").replace(/`ask_question`/g, "`AskUserQuestion`")
     .replace(/`read_file`/g, "`Read`").replace(/`edit_file`/g, "`Edit`")
     .replace(/`write_file`/g, "`Write`").replace(/`update_steps`/g, "`TodoWrite`");

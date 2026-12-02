@@ -203,7 +203,6 @@ function createEmptyLedger(cwd) {
     auditDispatched: false, auditVerdict: null,
     preflightDispatched: false, preflightVerdict: null, userVoteObserved: false,
     turnWorkerDispatched: false, turnWorkerCompleted: false,
-    hamPlanCalled: false,
     totalEvents: 0,
   };
 }
@@ -247,7 +246,6 @@ export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
     base.turnWorkerDispatched = false;
     base.turnWorkerCompleted = false;
     base.activeSubagentCallIds = new Set();
-    base.hamPlanCalled = false;
   };
   const isWorkerSubagent = (subType, subPrompt) =>
     /(?:^|:)hstack-worker$/i.test(subType) || subPrompt.includes(MARKERS.SUBAGENT_WORKER);
@@ -295,8 +293,6 @@ export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
       if (isAuditSubagent(subType, subPrompt)) base.auditDispatched = true;
       if (isPreflightSubagent(subType, subPrompt)) base.preflightDispatched = true;
       if (isWorkerSubagent(subType, subPrompt)) base.turnWorkerDispatched = true;
-    } else if (name === "mcp_hstack_gate_ham_plan" || name === "ham_plan") {
-      base.hamPlanCalled = true;
     }
   };
   for (const ev of loaded.events) {

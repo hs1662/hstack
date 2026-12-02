@@ -9,7 +9,6 @@ import {
   evaluateThrashing, markAutoHandoffTurn, readSessionState, recordLanguageCanaryTurn,
   saveAutoCheckpoint, updateSessionPollutionState, updateSessionState,
 } from "./governance/handoff-store.mjs";
-import { computeTurnReceipt } from "./ham/plan.mjs";
 export function handlePostInvocation(rawInput, opts = {}) {
   const input = normalizeHookInput(rawInput, opts.host);
   const dataDir = opts.dataDir ?? defaultDataDir();
@@ -73,11 +72,6 @@ export function handlePostInvocation(rawInput, opts = {}) {
       });
       if (saved && !alreadyAlerted) notes.push(buildPollutionWarningLine(true));
     }
-  }
-  // 4. HAM 턴 영수증 (해당 시 기록)
-  if (ledger?.hamPlanCalled) {
-    const receipt = computeTurnReceipt({ ledger, cwd: input.cwd, dataDir });
-    if (receipt?.line) notes.push(receipt.line);
   }
   const msg = notes.join("\n");
   return input.host === HOSTS.CLAUDE ? claudeContext("PostInvocation", msg) : agyContext(msg);

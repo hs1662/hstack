@@ -21,16 +21,12 @@ export const MARKERS = Object.freeze({
   PREFLIGHT_VERDICT_REJECT: "[사전검토 판정: 재설계 권고]",
   AUDIT_VERDICT_PASS: "[감사 판정: 통과]",
   AUDIT_VERDICT_FAIL: "[감사 판정: 반려]",
-  HAM_ACTIVE: "[hstack:ham]",
 });
 export const VERIFICATION_TOOL_NAMES = new Set([
   "mcp_hstack_gate_verify_completion", "mcp__plugin_hstack_gate__verify_completion", "verify_completion",
 ]);
 export const HANDOFF_TOOL_NAMES = new Set([
   "mcp_hstack_gate_manage_handoff", "mcp__plugin_hstack_gate__manage_handoff", "manage_handoff",
-]);
-export const HAM_TOOL_NAMES = new Set([
-  "mcp_hstack_gate_ham_plan", "mcp__plugin_hstack_gate__ham_plan", "ham_plan",
 ]);
 export const WRITE_TOOL_NAMES = new Set([
   "edit_file", "write_file", "write_to_file", "replace_file_content", "multi_replace_file_content",
@@ -48,7 +44,7 @@ export const UI_LABEL_TOOL_NAMES = new Set([
   "update_steps", "ask_question", "todo_write", "task_create", "task_update", "update_plan",
   "TodoWrite", "TaskCreate", "TaskUpdate", "AskUserQuestion",
 ]);
-export const ALL_HSTACK_MCP_TOOLS = new Set([...VERIFICATION_TOOL_NAMES, ...HANDOFF_TOOL_NAMES, ...HAM_TOOL_NAMES]);
+export const ALL_HSTACK_MCP_TOOLS = new Set([...VERIFICATION_TOOL_NAMES, ...HANDOFF_TOOL_NAMES]);
 export const DEFAULT_SENSITIVE_PATTERNS = [
   /(^|\/)(auth|oauth|jwt|session|token|crypto|cipher|secret|credential|password|rbac|acl|permission|policy|middleware|guard|gate|sandbox|security|firewall|billing|payment|checkout|wallet|migration|schema)(\/|\.|_|-|$)/i,
   /(^|\/)(scripts\/pre-tool-gate|scripts\/governance\/decide-gate|scripts\/governance\/handoff-store|scripts\/host\/|scripts\/mcp\/server)(\.|\/|$)/i,

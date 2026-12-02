@@ -16,7 +16,6 @@ import {
 } from "../scripts/governance/handoff-store.mjs";
 import { createMcpServerHandler } from "../scripts/mcp/server.mjs";
 import { HOSTS, translateHostToolNames } from "../scripts/host/host.mjs";
-import { detectHamTrigger } from "../scripts/ham/plan.mjs";
 
 function makeGitRepo(prefix) {
   const dir = mkdtempSync(join(tmpdir(), `hstack-t3-${prefix}-`));
@@ -273,7 +272,6 @@ test("직접 Handoff CLI 모드, 네임스페이스 슬래시 트리거, Claude 
     assert.match(loadRun.stdout, /CLI 직접 저장/);
     assert.match(loadRun.stdout, /실패한 접근:\n- 실패 접근 A/);
 
-    assert.equal(detectHamTrigger("/hstack:ham-mode 전체 마이그레이션"), true);
     const preflightAgy = handlePreInvocation({ prompt: "/preflight 검토 요청", cwd: repo }, { dataDir });
     assert.match(String(preflightAgy?.injectSteps?.[0]?.systemMessage?.systemMessage ?? ""), /\[hstack:사전검토\]/);
     const preflightClaude = handlePreInvocation({ prompt: "/hstack:preflight 검토 요청", cwd: repo }, { dataDir });

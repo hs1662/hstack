@@ -12,7 +12,6 @@ import {
   readAutoCheckpoint, readSessionState, resetSessionContextAfterCompact,
   saveAutoCheckpoint, updateSessionPollutionState,
 } from "./governance/handoff-store.mjs";
-import { detectHamTrigger } from "./ham/plan.mjs";
 // 단순 대화·감사·설명·상태 질의와 복합 코드 작업을 구분하는 구문 의도 분류기
 const PURE_GREETING_THANKS_RE = /^(?:안녕(?:하세요|하십니까)?|하이|헬로|hi|hello|hey|thanks?|thank you|thx|고마워|고맙습니다|감사(?:해|합니다)|수고|정리\s*고마워|좋아|알겠어|오케이|ok(?:ay)?)\b/i;
 const THANKS_PRAISE_RE = /(?:^|\s)(?:thanks|thank you|고마워|감사합니다|잘\s*됐네|looks\s+good)(?:\s|[.!?,]|$)/i;
@@ -79,9 +78,6 @@ export function handlePreInvocation(rawInput, opts = {}) {
   }
   if (HIGH_RISK_PREFLIGHT_RE.test(prompt)) {
     parts.push(`${MARKERS.SUBAGENT_PREFLIGHT} 고위험 설계·안전장치 변경 요청이다. 코드를 고치기 전에 \`invoke_subagent\`로 \`hstack-challenger\` 사전 검토를 받는다. 판정이 진행 가능 또는 조건부 진행이면 지적 사항을 반영해 진행하고, 재설계 권고이면 \`ask_question\` 표결 전까지 고치지 않는다.`);
-  }
-  if (detectHamTrigger(prompt)) {
-    parts.push(`${MARKERS.HAM_ACTIVE} ham-mode 자율 실행이 요청되었습니다. 먼저 \`mcp_hstack_gate_ham_plan\`으로 계획을 수립하고 오라클 검증을 고정하세요.`);
   }
   const combined = parts.join("\n");
   return input.host === HOSTS.CLAUDE ? claudeContext("UserPromptSubmit", combined) : agyContext(combined);

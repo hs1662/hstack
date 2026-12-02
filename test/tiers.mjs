@@ -16,7 +16,6 @@ const TIERS = {
     "guard-and-host.test.mjs",
     "governance-gate.test.mjs",
     "autonomous-context.test.mjs",
-    "ham.test.mjs",
     "setup-and-fault.test.mjs",
   ],
   fault: [

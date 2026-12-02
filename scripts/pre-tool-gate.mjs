@@ -96,7 +96,7 @@ export function handlePreToolGate(rawInput, opts = {}) {
     && ledger?.available && ledger.hasActiveSubagent && !ledger.seenToolUseIds.has(input.toolUseId);
   const delegationRequired = !isClaudeSubagentCall
     && isAutoHandoffActiveForTurn(session, turnKey)
-    && !ledger?.turnWorkerDispatched && !ledger?.turnWorkerCompleted && !ledger?.hamPlanCalled;
+    && !ledger?.turnWorkerDispatched && !ledger?.turnWorkerCompleted;
   if (delegationRequired) {
     const isWriteTool = WRITE_TOOL_NAMES.has(toolName) || WRITE_TOOL_NAMES.has(rawName);
     const isShellTool = SHELL_TOOL_NAMES.has(toolName) || SHELL_TOOL_NAMES.has(rawName);

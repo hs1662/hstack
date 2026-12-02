@@ -8,7 +8,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "^(Bash|PowerShell|Edit|Write|NotebookEdit|Agent|Task|TodoWrite|TaskCreate|TaskUpdate|AskUserQuestion|mcp__plugin_hstack_gate__(verify_completion|manage_handoff|ham_plan))$",
+        "matcher": "^(Bash|PowerShell|Edit|Write|NotebookEdit|Agent|Task|TodoWrite|TaskCreate|TaskUpdate|AskUserQuestion|mcp__plugin_hstack_gate__(verify_completion|manage_handoff))$",
         "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/hooks/claude.mjs\" PreToolUse", "timeout": 5 }]
       }
     ],
