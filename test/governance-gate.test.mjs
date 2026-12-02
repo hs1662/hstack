@@ -937,3 +937,36 @@ test("회귀(Wave3-Classifier): 종료 코드 보존 리다이렉트·체인 연
     rmSync(repo, { recursive: true, force: true });
   }
 });
+
+test("회귀(Wave3-P3): transcript_full.jsonl(16MiB 초과) 직접 전달 시 형제 transcript.jsonl 대칭 폴백 (심볼릭 링크 제외)", () => {
+  const repo = makeGitRepo("p3-symmetric-fallback");
+  try {
+    const logDir = join(repo, ".logs");
+    mkdirSync(logDir, { recursive: true });
+    const shortPath = join(logDir, "transcript.jsonl");
+    const fullPath = join(logDir, "transcript_full.jsonl");
+    const shortRows = [
+      { step_index: 0, type: "USER_INPUT", content: "수정" },
+      { step_index: 1, type: "PLANNER_RESPONSE", content: "수정", tool_calls: [{ name: "edit_file", args: { Path: "src/app.mjs" } }] },
+      { step_index: 2, type: "GENERIC", status: "DONE", content: "ok" },
+    ];
+    const shortRaw = shortRows.map((r) => JSON.stringify(r)).join("\n") + "\n";
+    writeFileSync(shortPath, shortRaw);
+    const hugeRow = JSON.stringify({ step_index: 3, type: "GENERIC", status: "DONE", content: "Y".repeat(17 * 1024 * 1024) }) + "\n";
+    writeFileSync(fullPath, shortRaw + hugeRow);
+
+    const loaded = loadTranscriptEvents(fullPath);
+    assert.equal(loaded.available, true);
+    assert.equal(loaded.host, "antigravity");
+    const stopRes = handleStop({ cwd: repo, transcriptPath: fullPath, terminationReason: "NO_TOOL_CALL" });
+    assert.equal(stopRes.decision, "block");
+
+    // 형제 transcript.jsonl이 심볼릭 링크이면 폴백 거부
+    rmSync(shortPath);
+    const victim = join(repo, "victim.jsonl");
+    writeFileSync(victim, shortRaw);
+    symlinkSync(victim, shortPath);
+    const symLoaded = loadTranscriptEvents(fullPath);
+    assert.equal(symLoaded.available, false);
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});
