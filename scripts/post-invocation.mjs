@@ -62,14 +62,14 @@ export function handlePostInvocation(rawInput, opts = {}) {
       const git = readGitLedger(input.cwd);
       const saved = saveAutoCheckpoint({
         cwd: input.cwd, gitRoot: git.gitRoot, gitLedger: git, ledger, sessionState: session,
-        conversationId: input.conversationId, dataDir,
+        conversationId: input.conversationId, host: input.host, dataDir: opts.dataDir ?? null,
       });
       notes.push(buildForcedDelegationMessage(thrash.reasons, Boolean(saved)));
     } else if (session?.pollutionAlert && cfg.autoCheckpoint) {
       const git = readGitLedger(input.cwd);
       const saved = saveAutoCheckpoint({
         cwd: input.cwd, gitRoot: git.gitRoot, gitLedger: git, ledger, sessionState: session,
-        conversationId: input.conversationId, dataDir,
+        conversationId: input.conversationId, host: input.host, dataDir: opts.dataDir ?? null,
       });
       if (saved && !alreadyAlerted) notes.push(buildPollutionWarningLine(true));
     }

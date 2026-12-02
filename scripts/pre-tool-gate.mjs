@@ -112,11 +112,11 @@ export function handlePreToolGate(rawInput, opts = {}) {
     }
     if (mustBlock) {
       const git = readGitLedger(input.cwd);
-      let ckpt = readAutoCheckpoint({ cwd: input.cwd, gitRoot: git.gitRoot, dataDir });
+      let ckpt = readAutoCheckpoint({ cwd: input.cwd, gitRoot: git.gitRoot, dataDir: opts.dataDir ?? null });
       if (!ckpt) {
         ckpt = saveAutoCheckpoint({
           cwd: input.cwd, gitRoot: git.gitRoot, gitLedger: git, ledger, sessionState: session,
-          conversationId: input.conversationId, dataDir,
+          conversationId: input.conversationId, host: input.host, dataDir: opts.dataDir ?? null,
         });
       }
       const reasons = session?.autoHandoffTurns?.[String(turnKey)]?.reasons ?? [];

@@ -26,7 +26,7 @@ export function handleStop(rawInput, opts = {}) {
     const git = readGitLedger(input.cwd);
     saveAutoCheckpoint({
       cwd: input.cwd, gitRoot: git.gitRoot, gitLedger: git, ledger, sessionState: session,
-      conversationId: input.conversationId, dataDir,
+      conversationId: input.conversationId, host: input.host, dataDir: opts.dataDir ?? null,
     });
   }
   // 재진입 루프 방지

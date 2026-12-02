@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   closeSync, constants as fsConst, existsSync, fstatSync, lstatSync, mkdirSync,
-  openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync,
+  openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { homedir, hostname, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -31,11 +31,26 @@ export function safeParseJson(text, fallback = null) {
 }
 export function defaultDataDir(env = process.env) {
   const raw = env[DATA_DIR_ENV] || env.PLUGIN_DATA || env.CLAUDE_PLUGIN_DATA || env.AGY_PLUGIN_DATA;
-  if (raw && raw.trim()) return resolve(raw.trim());
-  return join(homedir(), ".gemini", "antigravity-cli", "plugin-data", "hstack");
+  return raw?.trim() ? resolve(raw.trim()) : join(env.HOME?.trim() || homedir(), ".gemini", "antigravity-cli", "plugin-data", "hstack");
+}
+export function resolveSharedHandoffBaseDir(explicitDataDir = null, env = process.env) {
+  const pinned = explicitDataDir || env[DATA_DIR_ENV] || env.PLUGIN_DATA;
+  return pinned && String(pinned).trim() ? join(resolve(String(pinned).trim()), "handoffs") : join(env.HOME?.trim() || homedir(), ".hstack", "handoffs");
+}
+export function legacyHandoffSearchRoots(env = process.env) {
+  const home = env.HOME?.trim() || homedir(), canonical = resolveSharedHandoffBaseDir(null, env);
+  const cands = [join(home, ".gemini", "antigravity-cli", "plugin-data", "hstack", "handoffs")];
+  const claudeData = join(resolveClaudeConfigDir(env), "plugins", "data");
+  try {
+    if (existsSync(claudeData) && !isSymlink(claudeData)) for (const d of readdirSync(claudeData)) cands.push(join(claudeData, d, "handoffs"));
+  } catch {}
+  return [...new Set(cands.map((p) => resolve(p)))].filter((p) => {
+    if (p === canonical || isSymlink(p)) return false;
+    try { return lstatSync(p).isDirectory(); } catch { return false; }
+  });
 }
 export function resolveClaudeConfigDir(env = process.env) {
-  return resolve(env.CLAUDE_CONFIG_DIR?.trim() || join(homedir(), ".claude"));
+  return resolve(env.CLAUDE_CONFIG_DIR?.trim() || join(env.HOME?.trim() || homedir(), ".claude"));
 }
 export function ensureDir(dirPath, mode = 0o700) {
   mkdirSync(dirPath, { recursive: true, mode });
@@ -238,10 +253,20 @@ export function resolveGitRootFast(startDir) {
   return null;
 }
 export function computeWorkspaceKey(cwd, gitRoot = null) {
-  const root = gitRoot || resolveGitRootFast(cwd) || resolve(cwd || process.cwd());
-  let canonical = root;
-  try { canonical = realpathSync(root); } catch {}
-  return sha256(canonical).slice(0, 16);
+  let root = gitRoot || resolveGitRootFast(cwd) || resolve(cwd || process.cwd());
+  try {
+    const dotGit = join(root, ".git");
+    if (lstatSync(dotGit).isFile()) {
+      const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit, "utf8"));
+      if (m) {
+        const gd = resolve(root, m[1].trim()), cm = join(gd, "commondir");
+        const common = existsSync(cm) ? resolve(gd, readFileSync(cm, "utf8").trim()) : (/[\\/]worktrees[\\/][^\\/]+$/.test(gd) ? dirname(dirname(gd)) : "");
+        if (common) root = dirname(common);
+      }
+    }
+  } catch {}
+  try { root = realpathSync(root); } catch {}
+  return sha256(root).slice(0, 16);
 }
 export function normalizeRelPath(filePath, rootDir) {
   if (!filePath || typeof filePath !== "string") return "";

@@ -64,18 +64,16 @@ const TOOLS = [
   },
 ];
 function resolveCallContext(toolName, args, defaults = {}) {
-  const dataDir = defaults.dataDir ?? defaultDataDir();
-  const requireClaudeToken = defaults.host === HOSTS.CLAUDE || Boolean(process.env.CLAUDE_PLUGIN_ROOT);
+  const dataDir = defaults.dataDir ?? defaultDataDir(), handoffDataDir = defaults.dataDir ?? null;
+  const isClaudeEnv = !defaults.cliMode && (defaults.host === HOSTS.CLAUDE || process.env.HSTACK_HOST === HOSTS.CLAUDE || Boolean(process.env.CLAUDE_PLUGIN_ROOT));
   const token = args?._hstack_context_token;
   if (typeof token === "string" && token) {
     const consumed = consumeMcpContext(toolName, token, dataDir);
     if (consumed === false) return { error: "만료된 MCP 컨텍스트 토큰입니다. 도구를 다시 호출해 새 토큰을 발급받으세요." };
     if (consumed === null) return { error: "유효하지 않은 MCP 컨텍스트 토큰입니다." };
-    return { ...consumed, host: HOSTS.CLAUDE, dataDir };
+    return { ...consumed, host: HOSTS.CLAUDE, dataDir, handoffDataDir };
   }
-  if (requireClaudeToken) {
-    return { error: "Claude 호스트에서는 PreToolUse 훅이 발급한 1회용 _hstack_context_token이 필수입니다." };
-  }
+  if (isClaudeEnv) return { error: "Claude 호스트에서는 PreToolUse 훅이 발급한 1회용 _hstack_context_token이 필수입니다." };
   const sess = args?._session && typeof args._session === "object" ? args._session : {};
   const sessCwd = typeof sess.cwd === "string" && isAbsolute(sess.cwd) && !isSymlink(sess.cwd) ? sess.cwd : undefined;
   const sessTp = typeof sess.transcriptPath === "string" && isAbsolute(sess.transcriptPath) && !isSymlink(sess.transcriptPath) ? sess.transcriptPath : undefined;
@@ -83,8 +81,7 @@ function resolveCallContext(toolName, args, defaults = {}) {
     conversationId: String(sess.conversationId ?? defaults.conversationId ?? process.env.HSTACK_CONVERSATION_ID ?? ""),
     cwd: String(sessCwd ?? defaults.cwd ?? process.env.HSTACK_CWD ?? process.cwd()),
     transcriptPath: String(sessTp ?? defaults.transcriptPath ?? process.env.HSTACK_TRANSCRIPT_PATH ?? ""),
-    host: defaults.host ?? HOSTS.ANTIGRAVITY,
-    dataDir,
+    host: defaults.host ?? HOSTS.ANTIGRAVITY, dataDir, handoffDataDir,
   };
 }
 export function createMcpServerHandler(defaults = {}) {
@@ -101,13 +98,12 @@ export function createMcpServerHandler(defaults = {}) {
       const ledger = ctx.transcriptPath ? readTurnLedger(ctx.transcriptPath, ctx.cwd) : null;
       const sessionState = ctx.conversationId ? readSessionState(ctx.conversationId, ctx.dataDir) : null;
       const testInfra = detectTestInfrastructure(ctx.cwd);
-      // P2-7: pollutionAlert(또는 4회 이상 도구 실패) 시 통과·반려 무관 디스크에 자동 체크포인트 선저장 후 실제 존재 여부 전달
       const isPolluted = Boolean(sessionState?.pollutionAlert) || (ledger?.turnToolFailures ?? 0) >= 4;
-      let hasCkpt = Boolean(readAutoCheckpoint({ cwd: ctx.cwd, gitRoot: gitLedger.gitRoot, dataDir: ctx.dataDir }));
+      let hasCkpt = Boolean(readAutoCheckpoint({ cwd: ctx.cwd, gitRoot: gitLedger.gitRoot, dataDir: ctx.handoffDataDir }));
       if (isPolluted && cfg.autoCheckpoint) {
         const saved = saveAutoCheckpoint({
           cwd: ctx.cwd, gitRoot: gitLedger.gitRoot, gitLedger, ledger, sessionState,
-          conversationId: ctx.conversationId, dataDir: ctx.dataDir,
+          conversationId: ctx.conversationId, host: ctx.host, dataDir: ctx.handoffDataDir,
         });
         hasCkpt = hasCkpt || Boolean(saved);
       }
@@ -127,30 +123,29 @@ export function createMcpServerHandler(defaults = {}) {
       const ledger = ctx.transcriptPath ? readTurnLedger(ctx.transcriptPath, ctx.cwd) : null;
       const sessionState = ctx.conversationId ? readSessionState(ctx.conversationId, ctx.dataDir) : null;
       if (action === "save") {
-        // P2-11: 사용자 전가 문구 없이 격리 작업자 위임 안내만 반환
         const saved = saveHandoffSnapshot({
           cwd: ctx.cwd, gitRoot: gitLedger.gitRoot, gitLedger, ledger, sessionState,
           objective: args.objective, verifiedFacts: args.verified_facts,
           remainingTasks: args.remaining_tasks, failedApproaches: args.failed_approaches,
-          openRisks: args.open_risks, pinOwner: args.pin_owner, dataDir: ctx.dataDir,
+          openRisks: args.open_risks, pinOwner: args.pin_owner, host: ctx.host, dataDir: ctx.handoffDataDir,
         });
         return textResult(`${saved.message}\n${JSON.stringify({ ok: true, snapshotId: saved.snapshotId })}`, false, ctx.host);
       }
       if (action === "load") {
-        const loaded = loadHandoffSnapshot({ cwd: ctx.cwd, gitRoot: gitLedger.gitRoot, snapshotId: args.snapshot_id, gitLedger, dataDir: ctx.dataDir });
+        const loaded = loadHandoffSnapshot({ cwd: ctx.cwd, gitRoot: gitLedger.gitRoot, snapshotId: args.snapshot_id, gitLedger, dataDir: ctx.handoffDataDir });
         if (!loaded.ok) return textResult(`[핸드오프 불러오기 실패] ${loaded.error}`, true, ctx.host);
         return textResult(loaded.formattedText, false, ctx.host);
       }
       if (action === "list" || action === "list_pinned") {
-        const res = listHandoffSnapshots({ cwd: ctx.cwd, gitRoot: gitLedger.gitRoot, dataDir: ctx.dataDir, pinnedOnly: action === "list_pinned" });
+        const res = listHandoffSnapshots({ cwd: ctx.cwd, gitRoot: gitLedger.gitRoot, dataDir: ctx.handoffDataDir, pinnedOnly: action === "list_pinned" });
         return textResult(JSON.stringify(res, null, 2), false, ctx.host);
       }
       if (action === "pin" || action === "unpin") {
-        const res = setHandoffPin({ cwd: ctx.cwd, gitRoot: gitLedger.gitRoot, snapshotId: args.snapshot_id, pinned: action === "pin", pinOwner: args.pin_owner, dataDir: ctx.dataDir });
+        const res = setHandoffPin({ cwd: ctx.cwd, gitRoot: gitLedger.gitRoot, snapshotId: args.snapshot_id, pinned: action === "pin", pinOwner: args.pin_owner, dataDir: ctx.handoffDataDir });
         return textResult(JSON.stringify(res, null, 2), !res.ok, ctx.host);
       }
       if (action === "clear") {
-        const res = clearHandoffSnapshots({ cwd: ctx.cwd, gitRoot: gitLedger.gitRoot, dataDir: ctx.dataDir });
+        const res = clearHandoffSnapshots({ cwd: ctx.cwd, gitRoot: gitLedger.gitRoot, dataDir: ctx.handoffDataDir });
         return textResult(JSON.stringify(res, null, 2), false, ctx.host);
       }
       return textResult(`지원하지 않는 manage_handoff action: ${action}`, true, ctx.host);
@@ -188,7 +183,24 @@ export function createMcpServerHandler(defaults = {}) {
   return callable;
 }
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  const handler = createMcpServerHandler();
+  if (process.argv[2] === "--cli" && process.argv[3] === "handoff") {
+    const argv = process.argv.slice(4), action = argv[0] ?? "";
+    const args = { action, verified_facts: [], remaining_tasks: [], failed_approaches: [], open_risks: [] };
+    let cwd = process.cwd(), dataDir = undefined;
+    for (let i = 1; i < argv.length; i++) {
+      const k = argv[i], v = argv[i + 1];
+      if (v === undefined) break;
+      if (k === "--cwd") { cwd = v; i++; } else if (k === "--data-dir") { dataDir = v; i++; }
+      else if (k === "--id") { args.snapshot_id = v; i++; } else if (k === "--objective") { args.objective = v; i++; }
+      else if (k === "--fact") { args.verified_facts.push(v); i++; } else if (k === "--task") { args.remaining_tasks.push(v); i++; }
+      else if (k === "--failed") { args.failed_approaches.push(v); i++; } else if (k === "--risk") { args.open_risks.push(v); i++; }
+      else if (k === "--pin-owner") { args.pin_owner = v; i++; }
+    }
+    const res = createMcpServerHandler({ cwd, host: process.env.HSTACK_HOST || HOSTS.ANTIGRAVITY, cliMode: true, ...(dataDir ? { dataDir } : {}) }).callTool("manage_handoff", args);
+    process.stdout.write((res?.content?.[0]?.text ?? "") + "\n");
+    process.exit(res?.isError ? 1 : 0);
+  }
+  const handler = createMcpServerHandler({ ...(process.env.HSTACK_HOST === HOSTS.CLAUDE ? { host: HOSTS.CLAUDE } : {}) });
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
   rl.on("line", (line) => {
     const req = safeParseJson(line, null);

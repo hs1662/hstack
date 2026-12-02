@@ -1,6 +1,6 @@
 // 계층 3 훅: Claude Code 6대 이벤트 통합 어댑터 (SessionStart/UserPromptSubmit/PreToolUse/PostToolUse/PostToolUseFailure/Stop)
 import { fileURLToPath } from "node:url";
-import { defaultDataDir, runHookCli } from "../core/io.mjs";
+import { runHookCli } from "../core/io.mjs";
 import { claudeContext, claudeDeny, HOSTS, normalizeHookInput } from "../host/host.mjs";
 import { ANCHOR_KO_THINKING, UI_LABEL_TOOL_NAMES } from "../governance/constants.mjs";
 import { loadProjectConfig } from "../governance/fact-ledger.mjs";
@@ -20,8 +20,7 @@ export function handleClaude(arg1, arg2, opts = {}) {
   }
   const input = normalizeHookInput(rawInput, HOSTS.CLAUDE);
   const event = String(eventArg || input.eventName || "").trim();
-  const dataDir = opts.dataDir ?? defaultDataDir();
-  const hookOpts = { host: HOSTS.CLAUDE, dataDir };
+  const hookOpts = opts.dataDir !== undefined ? { host: HOSTS.CLAUDE, dataDir: opts.dataDir } : { host: HOSTS.CLAUDE };
   if (event === "SessionStart") {
     const cfg = loadProjectConfig(input.cwd);
     return cfg.language === "ko" ? claudeContext("SessionStart", ANCHOR_KO_THINKING) : {};

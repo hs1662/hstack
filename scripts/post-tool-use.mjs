@@ -44,7 +44,7 @@ export function handlePostToolUse(rawInput, opts = {}) {
   const git = readGitLedger(input.cwd);
   const saved = saveAutoCheckpoint({
     cwd: input.cwd, gitRoot: git.gitRoot, gitLedger: git, ledger, sessionState: session,
-    conversationId: input.conversationId, dataDir,
+    conversationId: input.conversationId, host: input.host, dataDir: opts.dataDir ?? null,
   });
   const msg = buildForcedDelegationMessage(thrash.reasons, Boolean(saved));
   return input.host === HOSTS.CLAUDE ? claudeContext(input.eventName || "PostToolUse", msg) : agyContext(msg);

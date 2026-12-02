@@ -71,12 +71,13 @@ export function normalizeHookInput(raw, explicitHost = null) {
 export function translateHostToolNames(text, host = HOSTS.ANTIGRAVITY) {
   if (typeof text !== "string" || !text || host !== HOSTS.CLAUDE) return text ?? "";
   return text
-    .replace(/`invoke_subagent`/g, "`Agent`")
-    .replace(/\binvoke_subagent\b/g, "Agent")
+    .replace(/`invoke_subagent`/g, "`Agent`").replace(/\binvoke_subagent\b/g, "Agent")
     .replace(/`mcp_hstack_gate_verify_completion`/g, "`mcp__plugin_hstack_gate__verify_completion`")
     .replace(/`mcp_hstack_gate_manage_handoff`/g, "`mcp__plugin_hstack_gate__manage_handoff`")
     .replace(/`mcp_hstack_gate_ham_plan`/g, "`mcp__plugin_hstack_gate__ham_plan`")
-    .replace(/`run_command`/g, "`Bash`");
+    .replace(/`run_command`/g, "`Bash`").replace(/`ask_question`/g, "`AskUserQuestion`")
+    .replace(/`read_file`/g, "`Read`").replace(/`edit_file`/g, "`Edit`")
+    .replace(/`write_file`/g, "`Write`").replace(/`update_steps`/g, "`TodoWrite`");
 }
 export function agyAllow(extra = {}) { return { decision: "allow", ...extra }; }
 export function agyDeny(reason) { return { decision: "deny", reason: String(reason ?? "") }; }

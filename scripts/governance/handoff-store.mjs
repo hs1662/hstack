@@ -3,8 +3,8 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readdirSync, rmSync, unlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
-  computeWorkspaceKey, defaultDataDir, ensureDir, isSymlink,
-  readJsonSafe, resolveGitRootFast, sha256, withFileLock, writeJsonAtomic,
+  computeWorkspaceKey, defaultDataDir, ensureDir, isSymlink, legacyHandoffSearchRoots,
+  readJsonSafe, resolveGitRootFast, resolveSharedHandoffBaseDir, sha256, withFileLock, writeJsonAtomic,
 } from "../core/io.mjs";
 export { computeWorkspaceKey };
 import { createCanaryState, transitionCanary } from "../core/guard.mjs";
@@ -22,22 +22,30 @@ function safeSessionFile(conversationId, dataDir) {
   const key = sha256(String(conversationId || "default")).slice(0, 24);
   return { dir, file: join(dir, `${key}.json`), lock: join(dir, `.${key}.lock`) };
 }
-function workspaceHandoffDir(cwd, gitRoot, dataDir, create = true) {
-  const wk = computeWorkspaceKey(cwd, gitRoot);
-  const base = resolve(dataDir || defaultDataDir());
-  const handoffsRoot = join(base, "handoffs");
-  const dir = join(handoffsRoot, wk);
-  if (isSymlink(base) || isSymlink(handoffsRoot) || isSymlink(dir)) {
-    return { wk, dir, lock: join(dir, "latest.json.lock"), unsafeSymlink: true };
-  }
+function workspaceHandoffDir(cwd, gitRoot, dataDir = null, create = true) {
+  const wk = computeWorkspaceKey(cwd, gitRoot), handoffsRoot = resolveSharedHandoffBaseDir(dataDir);
+  const base = dataDir ? resolve(dataDir) : join(handoffsRoot, ".."), dir = join(handoffsRoot, wk), lock = join(dir, "latest.json.lock");
+  if ((dataDir && isSymlink(base)) || isSymlink(handoffsRoot) || isSymlink(dir)) return { wk, dir, lock, unsafeSymlink: true };
   if (create) {
     ensureDir(handoffsRoot);
-    if (isSymlink(handoffsRoot)) return { wk, dir, lock: join(dir, "latest.json.lock"), unsafeSymlink: true };
+    if (isSymlink(handoffsRoot)) return { wk, dir, lock, unsafeSymlink: true };
     ensureDir(dir);
-    if (isSymlink(dir)) return { wk, dir, lock: join(dir, "latest.json.lock"), unsafeSymlink: true };
+    if (isSymlink(dir)) return { wk, dir, lock, unsafeSymlink: true };
   }
-  return { wk, dir, lock: join(dir, "latest.json.lock"), unsafeSymlink: false };
+  return { wk, dir, lock, unsafeSymlink: false };
 }
+function candidateHandoffDirs(wk, primaryDir, dataDir = null) {
+  const roots = [join(primaryDir, ".."), ...(dataDir || process.env.HSTACK_DATA_DIR || process.env.PLUGIN_DATA ? [] : legacyHandoffSearchRoots())], out = [];
+  for (const r of roots) {
+    if (isSymlink(r)) continue;
+    for (const key of [wk, wk.slice(0, 12)]) {
+      const d = join(r, key);
+      if (!out.includes(d) && existsSync(d) && !isSymlink(d)) out.push(d);
+    }
+  }
+  return out;
+}
+const detectProducerHost = (host) => host || process.env.HSTACK_HOST || (process.env.CLAUDE_PLUGIN_ROOT ? "claude" : "antigravity");
 export function readSessionState(conversationId, dataDir = defaultDataDir()) {
   if (!conversationId) return null;
   const { file } = safeSessionFile(conversationId, dataDir);
@@ -117,17 +125,10 @@ export function updateSessionPollutionState(arg1, usageArg, optsArg = {}) {
 }
 export function resetSessionContextAfterCompact(conversationId, postTokens = 0, dataDir = defaultDataDir()) {
   const n = Number.isFinite(Number(postTokens)) && Number(postTokens) >= 0 ? Math.floor(Number(postTokens)) : 0;
-  return updateSessionState(conversationId, (prev) => {
-    prev.effectiveContextTokens = n;
-    prev.baselineContextTokens = n;
-    prev.dynamicContextTokens = 0;
-    prev.uncachedInputTokens = n;
-    prev.pollutionAlert = false;
-    prev.pollutionReason = [];
-    prev.autoHandoffTurns = {};
-    prev.thrashingHistory = [];
-    return prev;
-  }, dataDir);
+  return updateSessionState(conversationId, (prev) => Object.assign(prev, {
+    effectiveContextTokens: n, baselineContextTokens: n, dynamicContextTokens: 0, uncachedInputTokens: n,
+    pollutionAlert: false, pollutionReason: [], autoHandoffTurns: {}, thrashingHistory: [],
+  }), dataDir);
 }
 export function evaluateThrashing(input = {}, config = DEFAULT_CONFIG) {
   const cfg = { ...DEFAULT_CONFIG, ...config };
@@ -172,27 +173,19 @@ export function recordShellTree(conversationId, entry, dataDir = defaultDataDir(
 }
 // 200건 캡핑 기계 증거 + 자동 체크포인트 저장/읽기 (P2-7, P2-8, P2-11)
 export function buildMachineEvidence({ cwd, gitLedger = null, ledger = null, sessionState = null } = {}) {
-  const git = gitLedger ?? readGitLedger(cwd || process.cwd());
-  const allDirty = Array.isArray(git.allDirtyFiles) ? git.allDirtyFiles : [];
+  const git = gitLedger ?? readGitLedger(cwd || process.cwd()), allDirty = Array.isArray(git.allDirtyFiles) ? git.allDirtyFiles : [];
   return {
-    gitRoot: git.gitRoot,
-    branch: git.branch || "",
-    head: git.head || "",
-    dirtyFiles: allDirty.slice(0, MAX_DIRTY_FILES_RECORDED),
-    dirtyFileTotalCount: allDirty.length,
-    dirtyFilesTruncated: allDirty.length > MAX_DIRTY_FILES_RECORDED,
-    diffStatLines: git.diffStatLines ?? 0,
-    modifiedFiles: (ledger?.modifiedFiles ?? []).slice(0, MAX_DIRTY_FILES_RECORDED),
-    inspectedFiles: (ledger?.inspectedFiles ?? []).slice(0, MAX_DIRTY_FILES_RECORDED),
-    verificationCommands: (ledger?.verificationCommands ?? []).slice(-20),
-    effectiveContextTokens: sessionState?.effectiveContextTokens ?? ledger?.latestEffectiveContextTokens ?? 0,
-    dynamicContextTokens: sessionState?.dynamicContextTokens ?? 0,
+    gitRoot: git.gitRoot, branch: git.branch || "", head: git.head || "",
+    dirtyFiles: allDirty.slice(0, MAX_DIRTY_FILES_RECORDED), dirtyFileTotalCount: allDirty.length, dirtyFilesTruncated: allDirty.length > MAX_DIRTY_FILES_RECORDED,
+    diffStatLines: git.diffStatLines ?? 0, modifiedFiles: (ledger?.modifiedFiles ?? []).slice(0, MAX_DIRTY_FILES_RECORDED),
+    inspectedFiles: (ledger?.inspectedFiles ?? []).slice(0, MAX_DIRTY_FILES_RECORDED), verificationCommands: (ledger?.verificationCommands ?? []).slice(-20),
+    effectiveContextTokens: sessionState?.effectiveContextTokens ?? ledger?.latestEffectiveContextTokens ?? 0, dynamicContextTokens: sessionState?.dynamicContextTokens ?? 0,
   };
 }
 export function saveAutoCheckpoint({
   cwd, gitRoot = null, gitLedger = null, ledger = null, sessionState = null,
   objective = "", verifiedFacts = [], remainingTasks = [], openRisks = [],
-  conversationId = "", dataDir = defaultDataDir(),
+  conversationId = "", host = "", dataDir = null,
 } = {}) {
   try {
     const git = gitLedger ?? readGitLedger(cwd || process.cwd());
@@ -204,7 +197,7 @@ export function saveAutoCheckpoint({
     const evidence = buildMachineEvidence({ cwd: resolvedRoot, gitLedger: git, ledger, sessionState });
     const record = {
       schemaVersion: 2, snapshotId: "auto-checkpoint", auto: true, workspaceKey: wk, conversationId,
-      savedAt: new Date().toISOString(),
+      producerHost: detectProducerHost(host), savedAt: new Date().toISOString(),
       objective: String(objective || ledger?.lastUserPrompt || "현재 작업 이어받기").slice(0, 500),
       verifiedFacts: (Array.isArray(verifiedFacts) ? verifiedFacts : []).slice(0, 30).map((s) => String(s).slice(0, 300)),
       remainingTasks: (Array.isArray(remainingTasks) ? remainingTasks : ["격리 작업자(hstack-worker)에게 현재 수정과 검증을 위임해 완료한다."]).slice(0, 30).map((s) => String(s).slice(0, 300)),
@@ -213,21 +206,22 @@ export function saveAutoCheckpoint({
     };
     withFileLock(lock, () => writeJsonAtomic(file, record));
     return record;
-  } catch {
-    return null;
-  }
+  } catch { return null; }
 }
-export function readAutoCheckpoint({ cwd, gitRoot = null, dataDir = defaultDataDir() } = {}) {
+export function readAutoCheckpoint({ cwd, gitRoot = null, dataDir = null } = {}) {
   try {
     const resolvedRoot = gitRoot || resolveGitRootFast(cwd || process.cwd()) || resolve(cwd || process.cwd());
     const { wk, dir, lock, unsafeSymlink } = workspaceHandoffDir(cwd || resolvedRoot, resolvedRoot, dataDir, false);
     if (unsafeSymlink || isSymlink(lock)) return null;
-    const file = join(dir, AUTO_CKPT_NAME);
-    if (!existsSync(file) || isSymlink(file)) return null;
-    const rec = readJsonSafe(file, null);
-    if (!rec || typeof rec !== "object" || Array.isArray(rec)) return null;
-    if (rec.workspaceKey && rec.workspaceKey !== wk) return null;
-    return rec;
+    for (const candDir of candidateHandoffDirs(wk, dir, dataDir)) {
+      const file = join(candDir, AUTO_CKPT_NAME);
+      if (!existsSync(file) || isSymlink(file)) continue;
+      const rec = readJsonSafe(file, null);
+      if (!rec || typeof rec !== "object" || Array.isArray(rec)) continue;
+      if (rec.workspaceKey && rec.workspaceKey !== wk && rec.workspaceKey !== wk.slice(0, 12)) continue;
+      return rec;
+    }
+    return null;
   } catch { return null; }
 }
 export function formatAutoCheckpointSummary(rec) {
@@ -246,7 +240,7 @@ function snapshotFile(dir, id) {
 export function saveHandoffSnapshot({
   cwd, gitRoot = null, gitLedger = null, ledger = null, sessionState = null,
   objective = "", verifiedFacts = [], remainingTasks = [], failedApproaches = [], openRisks = [],
-  pinOwner = "", dataDir = defaultDataDir(),
+  pinOwner = "", host = "", dataDir = null,
 } = {}) {
   const git = gitLedger ?? readGitLedger(cwd || process.cwd());
   const resolvedRoot = gitRoot || git.gitRoot || resolve(cwd || process.cwd());
@@ -255,7 +249,7 @@ export function saveHandoffSnapshot({
   const snapshotId = `hs-${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`;
   const evidence = buildMachineEvidence({ cwd: resolvedRoot, gitLedger: git, ledger, sessionState });
   const record = {
-    schemaVersion: 2, snapshotId, workspaceKey: wk, savedAt: new Date().toISOString(),
+    schemaVersion: 2, snapshotId, workspaceKey: wk, producerHost: detectProducerHost(host), savedAt: new Date().toISOString(),
     pinned: Boolean(pinOwner), pinOwner: pinOwner || null,
     objective: String(objective || "작업 인수인계").slice(0, 600),
     verifiedFacts: (verifiedFacts ?? []).slice(0, 40),
@@ -267,7 +261,7 @@ export function saveHandoffSnapshot({
   withFileLock(lock, () => {
     writeJsonAtomic(snapshotFile(dir, snapshotId), record);
     writeJsonAtomic(join(dir, "latest.json"), record);
-    const files = readdirSync(dir).filter((f) => f.startsWith("hs-") && f.endsWith(".json")).sort();
+    const files = readdirSync(dir).filter((f) => f !== AUTO_CKPT_NAME && f !== "latest.json" && f.endsWith(".json")).sort();
     while (files.length > MAX_SNAPSHOTS) {
       const oldest = files.shift();
       const rec = readJsonSafe(join(dir, oldest), null);
@@ -276,57 +270,72 @@ export function saveHandoffSnapshot({
   });
   return { ok: true, snapshotId, record, message: HANDOFF_COPY.saved(snapshotId) };
 }
-export function listHandoffSnapshots({ cwd, gitRoot = null, dataDir = defaultDataDir(), pinnedOnly = false } = {}) {
+export function listHandoffSnapshots({ cwd, gitRoot = null, dataDir = null, pinnedOnly = false } = {}) {
   const resolvedRoot = gitRoot || resolveGitRootFast(cwd || process.cwd()) || resolve(cwd || process.cwd());
-  const { dir, unsafeSymlink } = workspaceHandoffDir(cwd || resolvedRoot, resolvedRoot, dataDir, false);
-  if (unsafeSymlink || !existsSync(dir)) return { ok: true, snapshots: [] };
-  const items = [];
-  for (const name of readdirSync(dir)) {
-    if (!name.endsWith(".json") || name === "latest.json") continue;
-    const rec = readJsonSafe(join(dir, name), null);
-    if (!rec || typeof rec !== "object") continue;
-    if (pinnedOnly && !rec.pinned) continue;
-    items.push({
-      snapshotId: rec.snapshotId ?? name.replace(/\.json$/, ""),
-      savedAt: rec.savedAt ?? "", objective: rec.objective ?? "",
-      pinned: Boolean(rec.pinned), pinOwner: rec.pinOwner ?? null, auto: Boolean(rec.auto),
-    });
+  const { wk, dir, unsafeSymlink } = workspaceHandoffDir(cwd || resolvedRoot, resolvedRoot, dataDir, false);
+  if (unsafeSymlink) return { ok: true, snapshots: [] };
+  const seen = new Set(), items = [];
+  for (const candDir of candidateHandoffDirs(wk, dir, dataDir)) {
+    for (const name of readdirSync(candDir)) {
+      if (!name.endsWith(".json") || name === "latest.json") continue;
+      const fp = join(candDir, name);
+      if (isSymlink(fp)) continue;
+      const rec = readJsonSafe(fp, null);
+      if (!rec || typeof rec !== "object") continue;
+      if (pinnedOnly && !rec.pinned) continue;
+      const id = rec.snapshotId ?? name.replace(/\.json$/, "");
+      if (seen.has(id)) continue;
+      seen.add(id);
+      items.push({
+        snapshotId: id, savedAt: rec.savedAt ?? "", objective: rec.objective ?? "",
+        pinned: Boolean(rec.pinned), pinOwner: rec.pinOwner ?? null, auto: Boolean(rec.auto),
+        ...(rec.producerHost ? { producerHost: rec.producerHost } : {}),
+      });
+    }
   }
   items.sort((a, b) => String(b.savedAt).localeCompare(String(a.savedAt)));
   return { ok: true, snapshots: items };
 }
-export function loadHandoffSnapshot({ cwd, gitRoot = null, snapshotId = "", gitLedger = null, dataDir = defaultDataDir() } = {}) {
+export function loadHandoffSnapshot({ cwd, gitRoot = null, snapshotId = "", gitLedger = null, dataDir = null } = {}) {
   const resolvedRoot = gitRoot || resolveGitRootFast(cwd || process.cwd()) || resolve(cwd || process.cwd());
-  const { dir, unsafeSymlink } = workspaceHandoffDir(cwd || resolvedRoot, resolvedRoot, dataDir, false);
-  if (unsafeSymlink || !existsSync(dir)) return { ok: false, error: "저장된 인수인계 스냅샷이 없습니다." };
+  const { wk, dir, unsafeSymlink } = workspaceHandoffDir(cwd || resolvedRoot, resolvedRoot, dataDir, false);
+  const dirs = unsafeSymlink ? [] : candidateHandoffDirs(wk, dir, dataDir);
+  if (dirs.length === 0) return { ok: false, error: "저장된 인수인계 스냅샷이 없습니다." };
   let targetId = snapshotId;
   if (!targetId) {
     const listed = listHandoffSnapshots({ cwd: resolvedRoot, gitRoot: resolvedRoot, dataDir });
-    const manual = listed.snapshots.find((s) => !s.auto);
-    targetId = (manual ?? listed.snapshots[0])?.snapshotId ?? "";
+    targetId = (listed.snapshots.find((s) => !s.auto) ?? listed.snapshots[0])?.snapshotId ?? "";
   }
   if (!targetId) return { ok: false, error: "저장된 인수인계 스냅샷이 없습니다." };
-  let file;
-  try { file = snapshotFile(dir, targetId); } catch (e) { return { ok: false, error: e.message }; }
-  const rec = readJsonSafe(file, null);
+  let rec = null;
+  for (const candDir of dirs) {
+    let file;
+    try { file = snapshotFile(candDir, targetId); } catch (e) { return { ok: false, error: e.message }; }
+    if (!existsSync(file) || isSymlink(file)) continue;
+    rec = readJsonSafe(file, null);
+    if (rec && typeof rec === "object" && !Array.isArray(rec)) break;
+  }
   if (!rec || typeof rec !== "object" || Array.isArray(rec)) return { ok: false, error: `스냅샷을 읽을 수 없습니다: ${targetId}` };
-  const git = gitLedger ?? readGitLedger(resolvedRoot);
-  const ev = rec.machineEvidence && typeof rec.machineEvidence === "object" ? rec.machineEvidence : {};
+  const git = gitLedger ?? readGitLedger(resolvedRoot), ev = rec.machineEvidence && typeof rec.machineEvidence === "object" ? rec.machineEvidence : {};
   const arrOf = (v) => (Array.isArray(v) ? v.filter((x) => x !== null && x !== undefined).map(String) : []);
-  const dirtyFiles = arrOf(ev.dirtyFiles);
-  const headDrift = Boolean(ev.head && git.head && ev.head !== git.head);
+  const dirtyFiles = arrOf(ev.dirtyFiles), curDirty = arrOf(git.allDirtyFiles), failed = arrOf(rec.failedApproaches);
+  const evBranch = ev.branch || ev.gitBranch || "", evHead = ev.head || ev.gitHead || "";
+  const headDrift = Boolean(evHead && git.head && evHead !== git.head);
+  const treeDrift = headDrift || curDirty.length !== dirtyFiles.length || curDirty.some((f) => !dirtyFiles.includes(f));
   const lines = [
-    `[팩트 증류 인수인계서] (${rec.snapshotId || targetId}) (${rec.savedAt || ""})`,
+    `[팩트 증류 인수인계서] (${rec.snapshotId || targetId}) (${rec.savedAt || ""})${rec.producerHost ? ` [${rec.producerHost}]` : ""}`,
     `목표: ${String(rec.objective ?? "")}`,
-    `브랜치/HEAD: ${ev.branch || "-"}@${ev.head || "-"}${headDrift ? ` (현재 HEAD ${git.head}로 변경됨)` : ""}`,
+    `브랜치/HEAD: ${evBranch || "-"}@${evHead || "-"}${headDrift ? ` (현재 HEAD ${git.head}로 변경됨)` : ""}`,
+    ...(treeDrift ? [`[작업 트리 변동 감지] 저장 시점과 현재 작업 트리(HEAD/변경 파일 ${curDirty.length}건)가 달라졌습니다.`] : []),
     `변경 파일(${Number.isFinite(Number(ev.dirtyFileTotalCount)) ? ev.dirtyFileTotalCount : dirtyFiles.length}건): ${dirtyFiles.slice(0, 15).join(", ") || "없음"}`,
     `검증된 팩트:\n${arrOf(rec.verifiedFacts).map((x) => `- ${x}`).join("\n") || "- 없음"}`,
+    ...(failed.length ? [`실패한 접근:\n${failed.map((x) => `- ${x}`).join("\n")}`] : []),
     `남은 작업:\n${arrOf(rec.remainingTasks).map((x) => `- ${x}`).join("\n") || "- 격리 작업자(hstack-worker)로 남은 작업을 이어서 완료하세요."}`,
     `미해소 위험:\n${arrOf(rec.openRisks).map((x) => `- ${x}`).join("\n") || "- 없음"}`,
   ];
-  return { ok: true, snapshotId: rec.snapshotId ?? targetId, record: rec, headDrift, formattedText: lines.join("\n") };
+  return { ok: true, snapshotId: rec.snapshotId ?? targetId, record: rec, headDrift, treeDrift, formattedText: lines.join("\n") };
 }
-export function setHandoffPin({ cwd, gitRoot = null, snapshotId, pinned, pinOwner = "", dataDir = defaultDataDir() } = {}) {
+export function setHandoffPin({ cwd, gitRoot = null, snapshotId, pinned, pinOwner = "", dataDir = null } = {}) {
   const resolvedRoot = gitRoot || resolveGitRootFast(cwd || process.cwd()) || resolve(cwd || process.cwd());
   const { dir, lock, unsafeSymlink } = workspaceHandoffDir(cwd || resolvedRoot, resolvedRoot, dataDir, false);
   if (unsafeSymlink || isSymlink(lock) || !existsSync(dir)) return { ok: false, error: "안전하지 않거나 존재하지 않는 핸드오프 디렉터리입니다." };
@@ -342,7 +351,7 @@ export function setHandoffPin({ cwd, gitRoot = null, snapshotId, pinned, pinOwne
     return { ok: true, snapshotId, pinned: rec.pinned, pinOwner: rec.pinOwner };
   });
 }
-export function clearHandoffSnapshots({ cwd, gitRoot = null, dataDir = defaultDataDir() } = {}) {
+export function clearHandoffSnapshots({ cwd, gitRoot = null, dataDir = null } = {}) {
   const resolvedRoot = gitRoot || resolveGitRootFast(cwd || process.cwd()) || resolve(cwd || process.cwd());
   const { dir, lock, unsafeSymlink } = workspaceHandoffDir(cwd || resolvedRoot, resolvedRoot, dataDir, false);
   if (unsafeSymlink || isSymlink(lock) || !existsSync(dir)) return { ok: true, removed: 0 };

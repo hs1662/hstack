@@ -1,7 +1,7 @@
 // 정예 행동 테스트 3: 14건 적대적 결함 전수 회귀 테스트 (P1-1~4, P2-5~13, 심볼릭 링크 8종, 6,000개 파일 캡핑)
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,11 +11,13 @@ import { handlePreToolGate } from "../scripts/pre-tool-gate.mjs";
 import { handlePostInvocation } from "../scripts/post-invocation.mjs";
 import { readGitLedger } from "../scripts/governance/fact-ledger.mjs";
 import {
-  computeWorkspaceKey, loadHandoffSnapshot, readAutoCheckpoint, readSessionState,
-  recordLanguageCanaryTurn, saveAutoCheckpoint, updateSessionPollutionState,
+  computeWorkspaceKey, listHandoffSnapshots, loadHandoffSnapshot, readAutoCheckpoint, readSessionState,
+  recordLanguageCanaryTurn, saveAutoCheckpoint, saveHandoffSnapshot, updateSessionPollutionState,
 } from "../scripts/governance/handoff-store.mjs";
 import { recheckSuspect } from "../scripts/graph/host-bridge.mjs";
 import { createMcpServerHandler } from "../scripts/mcp/server.mjs";
+import { HOSTS, translateHostToolNames } from "../scripts/host/host.mjs";
+import { detectHamTrigger } from "../scripts/ham/plan.mjs";
 
 function makeGitRepo(prefix) {
   const dir = mkdtempSync(join(tmpdir(), `hstack-t3-${prefix}-`));
@@ -181,5 +183,133 @@ test("P2-11: 자동 경로·MCP·호스트 브리지 출력과 scripts 전체에
       }
     };
     walk(scriptsRoot);
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});
+
+test("멀티 에이전트 공유 핸드오프: Claude 저장 -> Antigravity 즉시 조회, failedApproaches·작업 트리 변동 감지", () => {
+  const repo = makeGitRepo("multi-host");
+  const fakeHome = mkdtempSync(join(tmpdir(), "hstack-home-"));
+  const savedEnv = {
+    HOME: process.env.HOME, HSTACK_DATA_DIR: process.env.HSTACK_DATA_DIR, PLUGIN_DATA: process.env.PLUGIN_DATA,
+    CLAUDE_PLUGIN_DATA: process.env.CLAUDE_PLUGIN_DATA, AGY_PLUGIN_DATA: process.env.AGY_PLUGIN_DATA,
+    HSTACK_HOST: process.env.HSTACK_HOST, CLAUDE_PLUGIN_ROOT: process.env.CLAUDE_PLUGIN_ROOT,
+  };
+  try {
+    delete process.env.HSTACK_DATA_DIR;
+    delete process.env.PLUGIN_DATA;
+    process.env.HOME = fakeHome;
+    process.env.CLAUDE_PLUGIN_DATA = join(fakeHome, ".claude", "plugins", "data", "hstack-claude");
+    process.env.HSTACK_HOST = "claude";
+    const saved = saveHandoffSnapshot({
+      cwd: repo, objective: "멀티 호스트 핸드오프 검증",
+      verifiedFacts: ["src/app.mjs 확인 완료"],
+      failedApproaches: ["단순 정규식 치환 실패"],
+      remainingTasks: ["Antigravity에서 이어받기"],
+    });
+    assert.equal(saved.ok, true);
+    assert.equal(saved.record.producerHost, "claude");
+    const wk = computeWorkspaceKey(repo);
+    assert.ok(existsSync(join(fakeHome, ".hstack", "handoffs", wk, `${saved.snapshotId}.json`)));
+
+    // 작업 트리 변경 후 Antigravity 환경에서 로드
+    writeFileSync(join(repo, "src/app.mjs"), "export const x = 2;\n");
+    delete process.env.CLAUDE_PLUGIN_DATA;
+    process.env.AGY_PLUGIN_DATA = join(fakeHome, ".gemini", "antigravity-cli", "plugin-data", "hstack");
+    process.env.HSTACK_HOST = "antigravity";
+
+    const listed = listHandoffSnapshots({ cwd: repo });
+    assert.ok(listed.snapshots.some((s) => s.snapshotId === saved.snapshotId && s.producerHost === "claude"));
+    const loaded = loadHandoffSnapshot({ cwd: repo });
+    assert.equal(loaded.ok, true);
+    assert.equal(loaded.snapshotId, saved.snapshotId);
+    assert.match(loaded.formattedText, /실패한 접근:\n- 단순 정규식 치환 실패/);
+    assert.match(loaded.formattedText, /\[작업 트리 변동 감지\]/);
+  } finally {
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test("Git worktree 공통 workspaceKey: 메인 저장소와 linked worktree 간 스냅샷·자동 체크포인트 공유", () => {
+  const repo = makeGitRepo("wt-main");
+  const wtDir = join(mkdtempSync(join(tmpdir(), "hstack-wt-")), "linked");
+  const dataDir = join(repo, ".shared-data");
+  try {
+    execFileSync("git", ["worktree", "add", "-b", "feat-wt", wtDir], { cwd: repo, stdio: "ignore" });
+    assert.equal(computeWorkspaceKey(wtDir), computeWorkspaceKey(repo));
+    const saved = saveHandoffSnapshot({ cwd: repo, dataDir, objective: "메인에서 저장한 스냅샷" });
+    assert.equal(saved.ok, true);
+    const loadedFromWt = loadHandoffSnapshot({ cwd: wtDir, dataDir });
+    assert.equal(loadedFromWt.ok, true);
+    assert.equal(loadedFromWt.snapshotId, saved.snapshotId);
+
+    const ckpt = saveAutoCheckpoint({ cwd: wtDir, dataDir, objective: "워크트리 체크포인트" });
+    assert.ok(ckpt);
+    const readFromMain = readAutoCheckpoint({ cwd: repo, dataDir });
+    assert.equal(readFromMain?.objective, "워크트리 체크포인트");
+  } finally {
+    try { execFileSync("git", ["worktree", "remove", "--force", wtDir], { cwd: repo, stdio: "ignore" }); } catch {}
+    rmSync(join(wtDir, ".."), { recursive: true, force: true });
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("v1 레거시 호환: 12자 workspaceKey 폴더 및 gitBranch/gitHead 필드 로드", () => {
+  const repo = makeGitRepo("v1-compat");
+  const fakeHome = mkdtempSync(join(tmpdir(), "hstack-v1-home-"));
+  const savedEnv = { HOME: process.env.HOME, HSTACK_DATA_DIR: process.env.HSTACK_DATA_DIR, PLUGIN_DATA: process.env.PLUGIN_DATA };
+  try {
+    delete process.env.HSTACK_DATA_DIR;
+    delete process.env.PLUGIN_DATA;
+    process.env.HOME = fakeHome;
+    const wk12 = computeWorkspaceKey(repo).slice(0, 12);
+    const legacyDir = join(fakeHome, ".gemini", "antigravity-cli", "plugin-data", "hstack", "handoffs", wk12);
+    mkdirSync(legacyDir, { recursive: true });
+    writeFileSync(join(legacyDir, "hs-v1-legacy.json"), JSON.stringify({
+      schemaVersion: 1, snapshotId: "hs-v1-legacy", savedAt: "2026-01-01T00:00:00.000Z",
+      objective: "v1 레거시 작업 복원", verifiedFacts: ["구버전 팩트"],
+      machineEvidence: { gitBranch: "legacy-branch", gitHead: "deadbeef", dirtyFiles: [] },
+    }));
+    const loaded = loadHandoffSnapshot({ cwd: repo, snapshotId: "hs-v1-legacy" });
+    assert.equal(loaded.ok, true);
+    assert.match(loaded.formattedText, /브랜치\/HEAD: legacy-branch@deadbeef/);
+    assert.match(loaded.formattedText, /v1 레거시 작업 복원/);
+  } finally {
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test("직접 Handoff CLI 모드, 네임스페이스 슬래시 트리거, Claude 도구명 확장 치환", () => {
+  const repo = makeGitRepo("cli-mode");
+  const dataDir = join(repo, ".cli-data");
+  const serverPath = join(process.cwd(), "scripts", "mcp", "server.mjs");
+  try {
+    const saveRun = spawnSync(process.execPath, [
+      serverPath, "--cli", "handoff", "save", "--cwd", repo, "--data-dir", dataDir,
+      "--objective", "CLI 직접 저장", "--fact", "테스트 팩트", "--failed", "실패 접근 A", "--task", "후속 작업",
+    ], { encoding: "utf8" });
+    assert.equal(saveRun.status, 0, saveRun.stderr || saveRun.stdout);
+    const loadRun = spawnSync(process.execPath, [
+      serverPath, "--cli", "handoff", "load", "--cwd", repo, "--data-dir", dataDir,
+    ], { encoding: "utf8" });
+    assert.equal(loadRun.status, 0, loadRun.stderr || loadRun.stdout);
+    assert.match(loadRun.stdout, /CLI 직접 저장/);
+    assert.match(loadRun.stdout, /실패한 접근:\n- 실패 접근 A/);
+
+    assert.equal(detectHamTrigger("/hstack:ham-mode 전체 마이그레이션"), true);
+    const preflight = handlePreInvocation({ prompt: "/hstack:hstack-preflight 검토 요청", cwd: repo }, { dataDir });
+    assert.match(String(preflight?.injectSteps?.[0]?.systemMessage?.systemMessage ?? ""), /\[hstack:사전검토\]/);
+
+    const translated = translateHostToolNames("`ask_question` `read_file` `edit_file` `write_file` `update_steps`", HOSTS.CLAUDE);
+    assert.equal(translated, "`AskUserQuestion` `Read` `Edit` `Write` `TodoWrite`");
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });

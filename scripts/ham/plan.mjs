@@ -11,7 +11,7 @@ const MAX_QUARK_BYTES = 16_384;
 const MAX_UNITS = 16;
 const MAX_CONVERGE_PER_TURN = 4;
 const UNIT_ID_RE = /^[a-z][a-z0-9_-]{0,31}$/;
-const HAM_TRIGGER_RE = /(?:^|\s)\/ham-mode\b|ham(?:모드|-mode)?\s*(?:으로|로)\s*(?:해|진행|실행)/i;
+const HAM_TRIGGER_RE = /(?:^|\s)\/(?:hstack:)?ham-mode\b|ham(?:모드|-mode)?\s*(?:으로|로)\s*(?:해|진행|실행)/i;
 const err = (code, message) => ({ ok: false, code, error: message });
 export function detectHamTrigger(prompt) {
   return typeof prompt === "string" && HAM_TRIGGER_RE.test(prompt);
