@@ -1,9 +1,9 @@
 ---
-name: hstack-graph
+name: graph
 description: 독립된 읽기·검증 작업을 여러 호스트 작업자에게 나누고, 검증된 출처와 누락 없는 증거 색인을 모아야 할 때 사용하는 무데몬 그래프 실행 절차입니다.
 ---
 
-# hstack:hstack-graph
+# hstack:graph
 
 호스트가 작업자를 실행하고, CLI는 짧은 호출마다 로컬 상태와 증거를 기록한다. CLI가 작업자를 자동 실행하지는 않는다. `node "$PLUGIN_ROOT/scripts/graph/cli.mjs"`를 사용한다. Claude Code에서는 `$PLUGIN_ROOT` 대신 `$CLAUDE_PLUGIN_ROOT`를 사용한다.
 

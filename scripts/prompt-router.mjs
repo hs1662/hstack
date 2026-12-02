@@ -19,7 +19,7 @@ const THANKS_PRAISE_RE = /(?:^|\s)(?:thanks|thank you|고마워|감사합니다|
 const INFO_QUERY_RE = /(?:가\s*뭐야|이\s*뭐야|가\s*뭐죠|이\s*뭐죠|무슨\s*뜻|어떻게\s*동작|설명해\s*줘|알려\s*줘|방법이\s*궁금|상태\s*어때|통과했어\?|뭐\s*하는지\s*설명|뭔지\s*알려|\bwhat\s+(?:does|is|are|'s)\b|\bexplain\s+how\b|\bhow\s+do\s+i\b|\bwhat's\s+the\s+difference\b)/i;
 const POLITE_WORK_REQUEST_RE = /(?:고쳐\s*줘|고쳐\s*줄\s*수\s*있어|바꿔\s*줘|만들어\s*줘|지워\s*줘|옮겨\s*줘|손봐\s*줘|잡아\s*줘|짜\s*줘|해결해\s*줘|연결해\s*줘|\bcould\s+you\s+(?:fix|repair|update|refactor|rewrite|implement|optimize|rename|delete|create|convert|port)\b)/i;
 const WORK_ACTION_RE = /\b(?:investigate|repair|fix|rewrite|refactor|implement(?:ing)?|port|rename|delete|remove|create|convert|optimize|migrate|debug|patch|wire\s+up|update\s+all|make\s+the\s+tests?\s+pass|write\s+tests?|review\s+and\s+repair)\b|(?:고쳐|수정해|구현해|리팩터링해|리팩토링해|원인을\s*찾아서|해결해|다시\s*짜|새로\s*만들|모두\s*바꿔|전부\s*이름\s*바꿔|옮겨\s*줘|잡아\s*줘|통과하게\s*만들|손봐\s*줘|빠르게\s*만들|만들어서\s*연결|지워\s*줘|바꿔\s*줘|추가해|제거해|작성해|고쳐줄|implementing\s*해줘)/i;
-const HIGH_RISK_PREFLIGHT_RE = /(?:\/(?:hstack:)?hstack-preflight\b|안전장치\s*제거|게이트\s*(?:끄|비활성|제거)|전면\s*(?:교체|재작성|리팩터링)|아키텍처\s*교체)/i;
+const HIGH_RISK_PREFLIGHT_RE = /(?:\/(?:hstack:)?preflight\b|안전장치\s*제거|게이트\s*(?:끄|비활성|제거)|전면\s*(?:교체|재작성|리팩터링)|아키텍처\s*교체)/i;
 export function shouldAutoOffloadTurn(prompt) {
   if (typeof prompt !== "string") return false;
   const s = prompt.trim();

@@ -12,7 +12,7 @@ Confirm that `plugin.json` and the repository layout expose these Agy components
 - `hooks` (`1`): `hstack-guard` in `hooks.json` (`PreInvocation`, `PreToolUse`, `PostToolUse`, `PostInvocation`, and `Stop`)
 - `mcpServers` (`1`): `gate` in `mcp_config.json` (`scripts/mcp/server.mjs`, exposing eager tools `verify_completion`, `manage_handoff`, and `ham_plan`)
 - `agents` (`3`): `agents/hstack-auditor.md`, `agents/hstack-worker.md`, and `agents/hstack-challenger.md`
-- `skills` (`4`): `skills/hstack-graph/SKILL.md` (`hstack-graph`), `skills/hstack-handoff/SKILL.md` (`hstack-handoff`), `skills/hstack-preflight/SKILL.md` (`hstack-preflight`), and `skills/ham-mode/SKILL.md` (`ham-mode`)
+- `skills` (`4`): `skills/graph/SKILL.md` (`graph`), `skills/handoff/SKILL.md` (`handoff`), `skills/preflight/SKILL.md` (`preflight`), and `skills/ham-mode/SKILL.md` (`ham-mode`)
 - `assets`: `assets/logo.svg` (`256x256` square canvas with rounded badge padding)
 
 Dual-host, graph v2.1, and v1.0 cybernetic kernel components (`1.0.0`):
@@ -21,7 +21,7 @@ Dual-host, graph v2.1, and v1.0 cybernetic kernel components (`1.0.0`):
   - `"hooks": "./.claude-plugin/hooks.json"`: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, and `Stop`, all through `scripts/hooks/claude.mjs`
   - `"mcpServers": "./.claude-plugin/mcp.json"`: `gate` sets `HSTACK_HOST=claude` and inherits the host-injected `CLAUDE_PLUGIN_DATA` directory without overriding it, exposed as `mcp__plugin_hstack_gate__verify_completion`, `mcp__plugin_hstack_gate__manage_handoff`, and `mcp__plugin_hstack_gate__ham_plan`
   - `"agents"`: `./.claude-plugin/agents/hstack-auditor.md` and `hstack-challenger.md` (`tools: Read, Glob, Grep`), and `hstack-worker.md` (adds `Edit, Write, Bash`)
-  - `skills/`: registered on Claude Code as `hstack:hstack-graph`, `hstack:hstack-handoff`, `hstack:hstack-preflight`, and `hstack:ham-mode`
+  - `skills/`: registered on Claude Code as `hstack:graph`, `hstack:handoff`, `hstack:preflight`, and `hstack:ham-mode`
 - `scripts/v1/` and `docs/formal/`: HLC incremental ledger (`hlc-ledger.mjs`), CoW/Landlock sandbox (`cow-sandbox.mjs`), semantic scope & dominator guard (`semantic-scope.mjs`), V8 coverage & micro-mutation oracle (`mutation-oracle.mjs`, `counterexample-audit.mjs`), Bayesian noisy group-testing & vector Lyapunov convergence (`bayesian-integrator.mjs`), homeostasis guard (`homeostasis-guard.mjs`), persistent antigen memory (`antigen-store.mjs`), contextual bandit (`contextual-bandit.mjs`), and TLA+ formal specification (`docs/formal/HstackV1Kernel.tla`, `docs/formal/HstackV1Kernel.cfg`)
 - `scripts/graph/`: daemonless POSIX graph engine including v1 core (`cli.mjs`, `admission.mjs`, `attempts.mjs`, `state-machine.mjs`, `wal-store.mjs`, `lock.mjs`, `fs-guard.mjs`, `gc.mjs`, `mass.mjs`, `reducer.mjs`, `metrics.mjs`, `host-bridge.mjs`, `patch.mjs`, `incremental.mjs`, `fingerprint.mjs`, `schema.mjs`, `verify-gate.mjs`) v2.0 write integration (`git.mjs`, `worktree.mjs`, `seal.mjs`, `merge-tree.mjs`, `write-attempts.mjs`, `integrator.mjs`, `land.mjs`), and v2.1 batch bisection (`bisect.mjs`)
 - `scripts/host/host-adapter.mjs`, `scripts/host/mcp-session.mjs`, `scripts/host/tools.mjs`, `scripts/host/claude-transcript.mjs`, and `scripts/governance/language-canary.mjs`

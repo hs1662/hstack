@@ -306,8 +306,12 @@ test("직접 Handoff CLI 모드, 네임스페이스 슬래시 트리거, Claude 
     assert.match(loadRun.stdout, /실패한 접근:\n- 실패 접근 A/);
 
     assert.equal(detectHamTrigger("/hstack:ham-mode 전체 마이그레이션"), true);
-    const preflight = handlePreInvocation({ prompt: "/hstack:hstack-preflight 검토 요청", cwd: repo }, { dataDir });
-    assert.match(String(preflight?.injectSteps?.[0]?.systemMessage?.systemMessage ?? ""), /\[hstack:사전검토\]/);
+    const preflightAgy = handlePreInvocation({ prompt: "/preflight 검토 요청", cwd: repo }, { dataDir });
+    assert.match(String(preflightAgy?.injectSteps?.[0]?.systemMessage?.systemMessage ?? ""), /\[hstack:사전검토\]/);
+    const preflightClaude = handlePreInvocation({ prompt: "/hstack:preflight 검토 요청", cwd: repo }, { dataDir });
+    assert.match(String(preflightClaude?.injectSteps?.[0]?.systemMessage?.systemMessage ?? ""), /\[hstack:사전검토\]/);
+    const oldPreflight = handlePreInvocation({ prompt: "/hstack-preflight 검토 요청", cwd: repo }, { dataDir });
+    assert.doesNotMatch(String(oldPreflight?.injectSteps?.[0]?.systemMessage?.systemMessage ?? ""), /\[hstack:사전검토\]/);
 
     const translated = translateHostToolNames("`ask_question` `read_file` `edit_file` `write_file` `update_steps`", HOSTS.CLAUDE);
     assert.equal(translated, "`AskUserQuestion` `Read` `Edit` `Write` `TodoWrite`");

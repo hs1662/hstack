@@ -122,7 +122,7 @@ const OTHER_SLASH = /^\s*\/[A-Za-z]/;
 const SPAM = /(?:^|[^A-Za-z])spam|스팸/i;
 ```
 
-`EXPLICIT`은 프롬프트의 첫 토큰만 본다. `/ham-modex`는 뒤 경계 때문에 맞지 않는다. `/hstack-preflight ham으로 해`는 6번에서 끝난다.
+`EXPLICIT`은 프롬프트의 첫 토큰만 본다. `/ham-modex`는 뒤 경계 때문에 맞지 않는다. `/preflight ham으로 해`는 6번에서 끝난다.
 
 #### 2.1.3 본문 정제
 
@@ -522,7 +522,7 @@ description: 프롬프트 한 마디로 작업을 나누고 실행 방식을 정
 
 - 1: 고치고 명령 줄을 실행한 뒤 `verify_completion`을 부른다.
 - 2: `assumptions`를 먼저 확인한다. `green` 단위가 있으면 어떤 파일도 쓰기 전에 `pin`에 그 단위를 지정해 고정하고, 명령 줄을 실행해 통과를 본다. 그다음 `red` 단위마다 테스트를 쓰고 그 단위를 `pin`으로 고정한 뒤 명령 줄을 실행해 실패를 본다. 구현하고 모든 명령 줄을 다시 실행한다. 감사가 필요하다는 판정이 나오면 `hstack-auditor`를 부른다.
-- 3: 사용자에게 묻지 않고 `hstack-graph` 스킬의 v2 쓰기 절차를 따른다. 명세는 `ham_plan`이 준 파일을 쓴다. 작업자의 작업 디렉터리는 엔진이 준 `worktreePath`다. `integrate`가 `idle`을 내면 `ham_plan`의 `converge`를 부르고 그 결정을 따른다. 착륙은 `land --allow dirty-nonoverlap`으로 한다. 엔진 출력은 `error.code`만 읽고 생각 속에서 요약하지 않는다.
+- 3: 사용자에게 묻지 않고 `graph` 스킬의 v2 쓰기 절차를 따른다. 명세는 `ham_plan`이 준 파일을 쓴다. 작업자의 작업 디렉터리는 엔진이 준 `worktreePath`다. `integrate`가 `idle`을 내면 `ham_plan`의 `converge`를 부르고 그 결정을 따른다. 착륙은 `land --allow dirty-nonoverlap`으로 한다. 엔진 출력은 `error.code`만 읽고 생각 속에서 요약하지 않는다.
 
 ## 멈추는 조건
 
@@ -537,7 +537,7 @@ description: 프롬프트 한 마디로 작업을 나누고 실행 방식을 정
 
 #### 2.3.1 Tier 3 상태 전이
 
-상태는 그래프 엔진의 WAL과 계획 파일에서 읽어 낸다. 호스트 모델이 엔진 명령을 부르고 엔진은 작업자를 스스로 띄우지 않는다 (코드: `skills/hstack-graph/SKILL.md`).
+상태는 그래프 엔진의 WAL과 계획 파일에서 읽어 낸다. 호스트 모델이 엔진 명령을 부르고 엔진은 작업자를 스스로 띄우지 않는다 (코드: `skills/graph/SKILL.md`).
 
 | 상태 | 관측 | 다음 상태 | 호스트가 하는 일 |
 | --- | --- | --- | --- |
@@ -560,7 +560,7 @@ description: 프롬프트 한 마디로 작업을 나누고 실행 방식을 정
 
 저장소 설정 변조는 `integrate`에서 `held_integration`으로 나타난다. 이 상태는 2.3.2의 규칙에 따라 `stop`이 된다.
 
-작업자는 엔진이 준 `worktreePath`를 작업 디렉터리로 받는다. Claude의 `isolation: worktree`와 `agy`의 작업공간 분리는 쓰지 않는다 (코드: `skills/hstack-graph/references/v2-write.md`).
+작업자는 엔진이 준 `worktreePath`를 작업 디렉터리로 받는다. Claude의 `isolation: worktree`와 `agy`의 작업공간 분리는 쓰지 않는다 (코드: `skills/graph/references/v2-write.md`).
 
 착륙 규칙은 셋이다.
 
@@ -967,7 +967,7 @@ Claude 쪽은 호스트가 감사관의 도구를 `Read`, `Glob`, `Grep`으로 �
 | `hooks.json` | `PostToolUse`에 `^run_command$` 매처와 `node ./scripts/post-tool-use.mjs`를 더한다. `PreToolUse`의 `mcp_hstack_.*`는 `ham_plan`을 이미 받는다. |
 | `mcp_config.json` | `ham_plan`을 즉시 로드 도구로 등록 |
 | `plugin.json`, `.claude-plugin/plugin.json` | 버전 `0.6.0` |
-| `skills/hstack-graph/references/v2-write.md` | 계획자 절차에 `ham_plan(converge)` 한 줄 |
+| `skills/graph/references/v2-write.md` | 계획자 절차에 `ham_plan(converge)` 한 줄 |
 | `test/host-transport.test.mjs` | 양 호스트의 `ham` 주입 와이어 형식과 `ham_plan` 세션 참조 교체를 더한다 (P11, P12, F1, F3). 86행의 기존 테스트는 세션 참조를 교체하는 MCP 이름을 둘로 단언한다. 그 단언을 셋으로 고친다. |
 | `test/tiers.mjs` | 새 테스트 파일을 `FAST`와 `FAULT`에 배정 |
 | `README.md`, `README.ko.md` | `ham-mode`, `setup`, `doctor` 절 |
@@ -1025,7 +1025,7 @@ Claude 쪽은 호스트가 감사관의 도구를 `Read`, `Glob`, `Grep`으로 �
 | N12 | `ham-detect` | `I ate ham for lunch`, `ham sandwich recipe`, `cook with ham` | `none` | fast |
 | N13 | `ham-detect` | `ham 말고 그냥 해`, `ham 쓰지 마`, `ham으로 하지 말고 직접 해`, `ham 모드 말고 그냥 해`, `without ham`, `don't use ham`, `do not enable ham` | `none/negated` | fast |
 | N14 | `ham-detect` | `햄`, `햄버거 먹자`, `햄 샌드위치`, `햄으로 볶음밥`, `그 햄은 맛있다` | `none` | fast |
-| N15 | `ham-detect` | `/hstack-preflight ham으로 해`, `/ham-modex 테스트` | `none/other-slash` | fast |
+| N15 | `ham-detect` | `/preflight ham으로 해`, `/ham-modex 테스트` | `none/other-slash` | fast |
 | N16 | `ham-router` | 역할이 `auditor`인 세션에서 `ham으로 해` | 주입 없음 | fast |
 | N17 | `ham-router` | `hamMode: "explicit"`에서 `ham으로 해` | 주입 없음 | fast |
 | N18 | `ham-detect` | `ham 모드 해제`, `ham 모드 그만`, `turn off ham mode`, `ham mode off`, `ham 대신 직접 고쳐`, `ham 안 써`, `disable ham`, `stop ham mode` | `none/negated` | fast |
@@ -1091,7 +1091,7 @@ Claude 쪽은 호스트가 감사관의 도구를 `Read`, `Glob`, `Grep`으로 �
 | # | 모르는 것 | 설계가 기대는 방식 | 확인 방법 |
 | --- | --- | --- | --- |
 | 1 | Claude Code 대화형 화면에서 `/ham-mode`가 훅에 닿는 형태. `-p` 실행만 쟀다. | 라우터가 `/ham-mode`와 `/hstack:ham-mode`를 모두 받는다. | D3을 대화형으로 한 번 돌린다. |
-| 2 | `agy`의 `lastUserInput`이 슬래시 명령 원문인지 여부 | 기존 라우터가 같은 전제로 `/hstack-preflight`를 가른다 (코드: `prompt-router.mjs:31`). | D4 |
+| 2 | `agy`의 `lastUserInput`이 슬래시 명령 원문인지 여부 | 기존 라우터가 같은 전제로 `/preflight`를 가른다 (코드: `prompt-router.mjs:31`). | D4 |
 | 3 | `agy`의 `systemMessage` 길이 상한 | `hstack` 상한 4,096 B를 지킨다. | 길이를 늘려 가며 D4를 돌린다. |
 | 4 | Claude Code에서 실패한 셸 실행이 훅에 오는 형태. 저장소 테스트는 `PostToolUseFailure`와 `error` 필드를 전제한다. `PreToolUse`와 `PostToolUse`를 잇는 식별자가 있는지도 모른다. | 이벤트 이름과 `error` 필드 유무로 성공과 실패를 가른다. 짝은 가장 최근에 열린 `oracle_start`로 잇는다. | L4. 3단계 구현 전에 한다. |
 | 5 | `agy --mode plan`과 `--sandbox`가 막는 쓰기의 범위 | 사본 격리와 원본 비교 | F15를 실제 `agy`로 돌린다. |

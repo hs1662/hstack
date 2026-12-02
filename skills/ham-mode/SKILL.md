@@ -34,7 +34,7 @@ description: 프롬프트 한 마디로 작업을 나누고 실행 방식을 정
 
 - 1: 고치고 명령 줄을 실행한 뒤 `verify_completion`을 부른다.
 - 2: `assumptions`를 먼저 확인한다. `green` 단위가 있으면 어떤 파일도 쓰기 전에 `pin`에 그 단위를 지정해 고정하고, 명령 줄을 실행해 통과를 본다. 그다음 `red` 단위마다 테스트를 쓰고 그 단위를 `pin`으로 고정한 뒤 명령 줄을 실행해 실패를 본다. 구현하고 모든 명령 줄을 다시 실행한다. 감사가 필요하다는 판정이 나오면 `hstack-auditor`를 부른다.
-- 3: 사용자에게 묻지 않고 `hstack-graph`의 v2 쓰기 절차를 따른다. `ham_plan`이 준 `runId`와 `graphSpecPath`로 컴파일한다. 작업자는 엔진이 준 `worktreePath`에서 일한다.
+- 3: 사용자에게 묻지 않고 `graph`의 v2 쓰기 절차를 따른다. `ham_plan`이 준 `runId`와 `graphSpecPath`로 컴파일한다. 작업자는 엔진이 준 `worktreePath`에서 일한다.
   1. `integrate`가 `idle`이면 `graph status`로 Run 상태를 본다.
   2. Run이 `completed`일 때만 `graph land --allow dirty-nonoverlap`으로 착륙한다. 현재 브랜치가 `main`, `master` 또는 원격 기본 브랜치면 `--mode branch --branch hstack/<runId>`를 붙인다.
   3. `completed`가 아니면 `ham_plan({action:"converge", run_id:runId})`를 부른다. 서버가 Run을 직접 읽으므로 실패 목록은 넘기지 않는다. `converge`는 재계획을 포함해 턴당 4회까지다.
