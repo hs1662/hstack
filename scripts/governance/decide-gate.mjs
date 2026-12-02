@@ -1,4 +1,4 @@
-// 계층 2 거버넌스: 위험도 분류기, 안전장치 약화 탐지기, 완료 검증 게이트(R1~R11), 영수증 생성
+// 계층 2 거버넌스: 위험도 분류기, 안전장치 약화 탐지기, 완료 검증 게이트(R1~R9), 영수증 생성
 import {
   DEFAULT_CONFIG, DEFAULT_SENSITIVE_PATTERNS, isExemptDocOrAssetPath,
   isSafeCustomRegex, MARKERS, RISK_REASON_LABELS,

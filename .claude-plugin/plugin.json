@@ -1,7 +1,7 @@
 {
   "name": "hstack",
   "version": "2.0.0",
-  "description": "Korean-native governance plugin for Antigravity CLI and Claude Code: evidence-grounded completion gate, independent audit and preflight review, autonomous context offload with auto-checkpoints, cross-host handoff, and ham-mode planning.",
+  "description": "Korean-native governance plugin for Antigravity CLI and Claude Code: evidence-grounded completion gate, independent audit and preflight review, and cross-host handoff.",
   "agents": ["./.claude-plugin/agents/hstack-auditor.md", "./.claude-plugin/agents/hstack-challenger.md", "./.claude-plugin/agents/hstack-worker.md"],
   "author": { "name": "hs1662" },
   "hooks": "./.claude-plugin/hooks.json",
