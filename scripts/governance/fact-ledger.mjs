@@ -11,7 +11,7 @@ import {
   SUBAGENT_TOOL_NAMES, VERIFICATION_TOOL_NAMES, WRITE_TOOL_NAMES,
 } from "./constants.mjs";
 import {
-  extractFilePathsFromToolArgs, findSubagentPrompt, findSubagentType,
+  extractFilePathsFromToolArgs, findSubagentType,
   normalizeToolName, parseClaudeTranscript,
 } from "../host/host.mjs";
 const VERIFY_CMD_RE = /\b(node\s+--test|npm\s+(?:run\s+)?(?:test|lint|check|typecheck|build)|pnpm\s+(?:run\s+)?(?:test|lint|check|typecheck|build)|yarn\s+(?:test|lint|check|typecheck|build)|pytest|vitest|jest|mocha|cargo\s+(?:test|check|clippy|build)|go\s+(?:test|vet|build)|tsc\b|eslint\b|ruff\b|mypy\b|flake8\b|phpunit|rspec|gradle\s+test|mvn\s+test|make\s+(?:test|check)|tiers\.mjs)\b/i;
@@ -247,25 +247,20 @@ export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
     base.turnWorkerCompleted = false;
     base.activeSubagentCallIds = new Set();
   };
-  const isWorkerSubagent = (subType, subPrompt) =>
-    /(?:^|:)hstack-worker$/i.test(subType) || subPrompt.includes(MARKERS.SUBAGENT_WORKER);
-  const isAuditSubagent = (subType, subPrompt) =>
-    /(?:^|:)hstack-auditor$/i.test(subType) || subPrompt.includes(MARKERS.SUBAGENT_AUDIT);
-  const isPreflightSubagent = (subType, subPrompt) =>
-    /(?:^|:)hstack-challenger$/i.test(subType) || subPrompt.includes(MARKERS.SUBAGENT_PREFLIGHT);
-  const applySubagentOutcome = (subType, subPrompt, out, failed, strictRole = false) => {
-    const canAudit = strictRole ? isAuditSubagent(subType, subPrompt) : (isAuditSubagent(subType, subPrompt) || (!subType && !subPrompt));
-    const canPreflight = strictRole ? isPreflightSubagent(subType, subPrompt) : (isPreflightSubagent(subType, subPrompt) || (!subType && !subPrompt));
-    if (canAudit) {
+  const isWorkerSubagent = (subType) => /(?:^|:)hstack-worker$/i.test(subType);
+  const isAuditSubagent = (subType) => /(?:^|:)hstack-auditor$/i.test(subType);
+  const isPreflightSubagent = (subType) => /(?:^|:)hstack-challenger$/i.test(subType);
+  const applySubagentOutcome = (subType, out, failed) => {
+    if (isAuditSubagent(subType)) {
       if (out.includes(MARKERS.AUDIT_VERDICT_PASS)) base.auditVerdict = "pass";
       else if (out.includes(MARKERS.AUDIT_VERDICT_FAIL)) base.auditVerdict = "fail";
     }
-    if (canPreflight) {
+    if (isPreflightSubagent(subType)) {
       if (out.includes(MARKERS.PREFLIGHT_VERDICT_PASS)) base.preflightVerdict = "pass";
       else if (out.includes(MARKERS.PREFLIGHT_VERDICT_CONDITIONAL)) base.preflightVerdict = "conditional";
       else if (out.includes(MARKERS.PREFLIGHT_VERDICT_REJECT)) base.preflightVerdict = "reject";
     }
-    if (!failed && isWorkerSubagent(subType, subPrompt)) {
+    if (!failed && isWorkerSubagent(subType)) {
       base.turnWorkerCompleted = true;
     }
   };
@@ -289,10 +284,9 @@ export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
     } else if (SUBAGENT_TOOL_NAMES.has(name)) {
       if (tc.id) base.activeSubagentCallIds.add(tc.id);
       const subType = findSubagentType(args);
-      const subPrompt = findSubagentPrompt(args);
-      if (isAuditSubagent(subType, subPrompt)) base.auditDispatched = true;
-      if (isPreflightSubagent(subType, subPrompt)) base.preflightDispatched = true;
-      if (isWorkerSubagent(subType, subPrompt)) base.turnWorkerDispatched = true;
+      if (isAuditSubagent(subType)) base.auditDispatched = true;
+      if (isPreflightSubagent(subType)) base.preflightDispatched = true;
+      if (isWorkerSubagent(subType)) base.turnWorkerDispatched = true;
     }
   };
   for (const ev of loaded.events) {
@@ -376,12 +370,11 @@ export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
         const resolvedId = ev.toolUseId || meta?.id;
         if (resolvedId) base.activeSubagentCallIds.delete(resolvedId);
         const subType = findSubagentType(meta?.args);
-        const subPrompt = findSubagentPrompt(meta?.args);
         const convMatch = !failed && out.includes("Created the following subagent") ? AGY_CREATED_CONVID_RE.exec(out) : null;
         if (convMatch) {
-          subagentLaunches.set(convMatch[1], { subType, subPrompt, turnIndex: base.turnIndex });
+          subagentLaunches.set(convMatch[1], { subType, turnIndex: base.turnIndex });
         } else {
-          applySubagentOutcome(subType, subPrompt, out, failed, false);
+          applySubagentOutcome(subType, out, failed);
         }
       } else if (toolName === "ask_question" && !failed && out.trim()) {
         base.userVoteObserved = true;
@@ -391,7 +384,7 @@ export function readTurnLedger(transcriptPath, cwd = process.cwd()) {
     if (ev.type === "SUBAGENT_MESSAGE") {
       const launch = subagentLaunches.get(ev.senderId);
       if (launch && launch.turnIndex === base.turnIndex) {
-        applySubagentOutcome(launch.subType, launch.subPrompt, String(ev.content ?? ""), false, true);
+        applySubagentOutcome(launch.subType, String(ev.content ?? ""), false);
       }
     }
   }

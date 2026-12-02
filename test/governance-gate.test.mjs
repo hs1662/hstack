@@ -202,7 +202,7 @@ test("FIFO 매칭 경계 회귀: 시스템 GENERIC 제외, 스텝 초기화, too
       { step_index: 7, type: "GENERIC", toolName: "run_command", status: "DONE", content: "ok" },
       { step_index: 8, type: "GENERIC", toolName: "unknown_tool", status: "DONE", content: "ignored" },
       // 3. FIFO 매칭(tool_call_id 없음) 시에도 activeSubagentCallIds가 해제되어 hasActiveSubagent === false
-      { step_index: 9, type: "PLANNER_RESPONSE", content: "위임", tool_calls: [{ id: "sub1", name: "invoke_subagent", args: { TypeName: "hstack-worker", Prompt: "[hstack:격리작업]" } }] },
+      { step_index: 9, type: "PLANNER_RESPONSE", content: "위임", tool_calls: [{ id: "sub1", name: "invoke_subagent", args: { TypeName: "hstack-worker", Prompt: "작업 실행" } }] },
       { step_index: 10, type: "GENERIC", status: "DONE", content: "완료" },
     ];
     writeFileSync(tp, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");

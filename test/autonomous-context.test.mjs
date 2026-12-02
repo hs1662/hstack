@@ -273,17 +273,17 @@ test("직접 Handoff CLI 모드, 네임스페이스 슬래시 트리거, Claude 
     assert.match(loadRun.stdout, /실패한 접근:\n- 실패 접근 A/);
 
     const preflightAgy = handlePreInvocation({ prompt: "/preflight 검토 요청", cwd: repo }, { dataDir });
-    assert.match(String(preflightAgy?.injectSteps?.[0]?.systemMessage?.systemMessage ?? ""), /\[hstack:사전검토\]/);
+    assert.match(String(preflightAgy?.injectSteps?.[0]?.systemMessage?.systemMessage ?? ""), /hstack-challenger/);
     const preflightClaude = handlePreInvocation({ prompt: "/hstack:preflight 검토 요청", cwd: repo }, { dataDir });
-    assert.match(String(preflightClaude?.injectSteps?.[0]?.systemMessage?.systemMessage ?? ""), /\[hstack:사전검토\]/);
+    assert.match(String(preflightClaude?.injectSteps?.[0]?.systemMessage?.systemMessage ?? ""), /hstack-challenger/);
     const oldPreflight = handlePreInvocation({ prompt: "/hstack-preflight 검토 요청", cwd: repo }, { dataDir });
-    assert.doesNotMatch(String(oldPreflight?.injectSteps?.[0]?.systemMessage?.systemMessage ?? ""), /\[hstack:사전검토\]/);
+    assert.doesNotMatch(String(oldPreflight?.injectSteps?.[0]?.systemMessage?.systemMessage ?? ""), /hstack-challenger/);
     const pathPreflight = handlePreInvocation({ prompt: "skills/preflight/SKILL.md 파일 읽어줘", cwd: repo }, { dataDir });
-    assert.doesNotMatch(String(pathPreflight?.injectSteps?.[0]?.systemMessage?.systemMessage ?? ""), /\[hstack:사전검토\]/);
+    assert.doesNotMatch(String(pathPreflight?.injectSteps?.[0]?.systemMessage?.systemMessage ?? ""), /hstack-challenger/);
     const urlPreflight = handlePreInvocation({ prompt: "https://example.com/api/preflight 확인해줘", cwd: repo }, { dataDir });
-    assert.doesNotMatch(String(urlPreflight?.injectSteps?.[0]?.systemMessage?.systemMessage ?? ""), /\[hstack:사전검토\]/);
+    assert.doesNotMatch(String(urlPreflight?.injectSteps?.[0]?.systemMessage?.systemMessage ?? ""), /hstack-challenger/);
     const midSlashPreflight = handlePreInvocation({ prompt: "먼저 /preflight 검토해줘", cwd: repo }, { dataDir });
-    assert.match(String(midSlashPreflight?.injectSteps?.[0]?.systemMessage?.systemMessage ?? ""), /\[hstack:사전검토\]/);
+    assert.match(String(midSlashPreflight?.injectSteps?.[0]?.systemMessage?.systemMessage ?? ""), /hstack-challenger/);
 
     const translated = translateHostToolNames("`ask_question` `read_file` `edit_file` `write_file` `update_steps`", HOSTS.CLAUDE);
     assert.equal(translated, "`AskUserQuestion` `Read` `Edit` `Write` `TodoWrite`");

@@ -9,9 +9,6 @@ export const DEFAULT_CONFIG = Object.freeze({
   circuitBreakerWindow: 4, sensitivePaths: [], autoCheckpoint: true, proactiveOffload: true,
 });
 export const MARKERS = Object.freeze({
-  SUBAGENT_AUDIT: "[hstack:독립감사]",
-  SUBAGENT_PREFLIGHT: "[hstack:사전검토]",
-  SUBAGENT_WORKER: "[hstack:격리작업]",
   AUTO_OFFLOAD: "[hstack:자율컨텍스트오프로딩]",
   FORCED_DELEGATION: "[hstack:강제격리위임]",
   AUTO_CHECKPOINT: "[hstack:자동체크포인트]",

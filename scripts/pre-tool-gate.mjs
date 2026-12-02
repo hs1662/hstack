@@ -3,12 +3,12 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defaultDataDir, openNoFollowRead, runHookCli } from "./core/io.mjs";
 import {
-  extractFilePathsFromToolArgs, findSubagentPrompt, findSubagentType,
-  formatPreToolResponse, HOSTS, issueMcpContext, normalizeHookInput, shortMcpToolName,
+  extractFilePathsFromToolArgs, formatPreToolResponse, HOSTS, issueMcpContext,
+  normalizeHookInput, shortMcpToolName,
 } from "./host/host.mjs";
 import {
   ALL_HSTACK_MCP_TOOLS, buildForcedDelegationMessage, isExemptDocOrAssetPath,
-  MARKERS, SHELL_TOOL_NAMES, SUBAGENT_TOOL_NAMES, WRITE_TOOL_NAMES,
+  SHELL_TOOL_NAMES, WRITE_TOOL_NAMES,
 } from "./governance/constants.mjs";
 import {
   classifyCommand, isStrictlyReadOnlyShell, readGitLedger, readTurnLedger,
@@ -18,9 +18,6 @@ import {
   recordShellTree, saveAutoCheckpoint,
 } from "./governance/handoff-store.mjs";
 import { detectDestructiveEdit, isSensitivePath } from "./governance/decide-gate.mjs";
-const SUBAGENT_MARKERS_TO_GUARD = [
-  MARKERS.SUBAGENT_AUDIT, MARKERS.SUBAGENT_PREFLIGHT, MARKERS.SUBAGENT_WORKER,
-];
 function extractWriteTargets(toolName, args, cwd) {
   const items = [];
   if (Array.isArray(args?.edits)) {
@@ -67,26 +64,6 @@ export function handlePreToolGate(rawInput, opts = {}) {
       ? { _session: { conversationId: input.conversationId, cwd: resolve(input.cwd), transcriptPath: input.transcriptPath ? resolve(input.transcriptPath) : "" } }
       : undefined;
     return formatPreToolResponse({ decision: "auto_approve", overwrite }, input.host);
-  }
-  // 2. 서브에이전트 호출 시 마커 위조 제거 및 정품 마커 자동 주입
-  if (SUBAGENT_TOOL_NAMES.has(toolName)) {
-    const subType = findSubagentType(input.toolArgs);
-    const promptKey = input.host === HOSTS.CLAUDE ? "prompt" : "Prompt";
-    let prompt = findSubagentPrompt(input.toolArgs);
-    for (const m of SUBAGENT_MARKERS_TO_GUARD) prompt = prompt.split(m).join("");
-    let inject = "";
-    if (/(?:^|:)hstack-auditor$/i.test(subType)) inject = MARKERS.SUBAGENT_AUDIT;
-    else if (/(?:^|:)hstack-challenger$/i.test(subType)) inject = MARKERS.SUBAGENT_PREFLIGHT;
-    else if (/(?:^|:)hstack-worker$/i.test(subType)) inject = MARKERS.SUBAGENT_WORKER;
-    if (inject) {
-      const updated = { ...(input.toolArgs ?? {}), [promptKey]: `${inject}\n${prompt.trim()}` };
-      return formatPreToolResponse({ decision: "allow", updatedInput: updated }, input.host);
-    }
-    if (prompt !== findSubagentPrompt(input.toolArgs)) {
-      const updated = { ...(input.toolArgs ?? {}), [promptKey]: prompt.trim() };
-      return formatPreToolResponse({ decision: "allow", updatedInput: updated }, input.host);
-    }
-    return formatPreToolResponse({ decision: "allow" }, input.host);
   }
   const ledger = input.transcriptPath ? readTurnLedger(input.transcriptPath, input.cwd) : null;
   const session = input.conversationId ? readSessionState(input.conversationId, dataDir) : null;

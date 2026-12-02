@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { defaultDataDir, runHookCli } from "./core/io.mjs";
 import { agyContext, claudeContext, HOSTS, normalizeHookInput } from "./host/host.mjs";
 import {
-  ANCHOR_KO_THINKING, buildProactiveOffloadMessage, DEFAULT_CONFIG, MARKERS,
+  ANCHOR_KO_THINKING, buildProactiveOffloadMessage, DEFAULT_CONFIG,
 } from "./governance/constants.mjs";
 import {
   loadProjectConfig, readGitLedger, readLatestTranscriptContext, readTurnLedger,
@@ -77,7 +77,7 @@ export function handlePreInvocation(rawInput, opts = {}) {
     parts.push(buildProactiveOffloadMessage(summary, Boolean(ckpt)));
   }
   if (HIGH_RISK_PREFLIGHT_RE.test(prompt)) {
-    parts.push(`${MARKERS.SUBAGENT_PREFLIGHT} 고위험 설계·안전장치 변경 요청이다. 코드를 고치기 전에 \`invoke_subagent\`로 \`hstack-challenger\` 사전 검토를 받는다. 판정이 진행 가능 또는 조건부 진행이면 지적 사항을 반영해 진행하고, 재설계 권고이면 \`ask_question\` 표결 전까지 고치지 않는다.`);
+    parts.push("고위험 설계·안전장치 변경 요청이다. 코드를 고치기 전에 `invoke_subagent`로 `hstack-challenger` 사전 검토를 받는다. 판정이 진행 가능 또는 조건부 진행이면 지적 사항을 반영해 진행하고, 재설계 권고이면 `ask_question` 표결 전까지 고치지 않는다.");
   }
   const combined = parts.join("\n");
   return input.host === HOSTS.CLAUDE ? claudeContext("UserPromptSubmit", combined) : agyContext(combined);
