@@ -1,0 +1,7 @@
+{
+  "id": "forbid-sync-spawn-in-loop2",
+  "kind": "forbid_regex",
+  "pattern": "\\bspawnSync\\b",
+  "fileGlobs": ["scripts/loop2/*.mjs"],
+  "message": "loop2 모듈에서는 이벤트 루프 블로킹을 유발하는 동기 spawnSync 호출을 금지한다."
+}

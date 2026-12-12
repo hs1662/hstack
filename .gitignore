@@ -1,0 +1,12 @@
+todo.md
+.audit/
+.claude/
+.ovis/
+.omc/
+.omo/
+.senpi/
+docs/research/
+node_modules/
+__pycache__/
+*.pyc
+.DS_Store

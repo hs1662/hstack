@@ -1,0 +1,22 @@
+{
+  "mcpServers": {
+    "gate": {
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/scripts/mcp/server.mjs"],
+      "tools": {
+        "verify_completion": {
+          "eager": true
+        },
+        "manage_handoff": {
+          "eager": true
+        },
+        "manage_squad": {
+          "eager": false
+        },
+        "manage_ulw": {
+          "eager": false
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "id": "require-case-sensitive-git-c-block",
+  "kind": "require_regex",
+  "pattern": "GIT_CONFIG_EXEC_RE",
+  "fileGlobs": ["scripts/governance/fact-ledger.mjs"],
+  "message": "fact-ledger.mjs는 git -c / --config-env 실행 차단 정규식(GIT_CONFIG_EXEC_RE)을 유지해야 한다."
+}

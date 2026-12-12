@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Sync local plugin layout
+        run: node scripts/setup.mjs setup
+      - name: Run full test tier
+        run: env -u PLUGIN_DATA -u PLUGIN_ROOT node test/tiers.mjs full
+      - name: Run fault-injection test tier
+        run: env -u PLUGIN_DATA -u PLUGIN_ROOT node test/tiers.mjs fault
+      - name: Run live doctor diagnostics
+        run: node scripts/setup.mjs doctor --live

@@ -1,0 +1,10 @@
+{
+  "name": "hstack",
+  "version": "0.1.0",
+  "description": "Korean-native governance plugin for Antigravity CLI and Claude Code: always-on ham-mode orchestration, squad 5-model delegation, unified ham agents, evidence-grounded completion gate, and cross-host handoff.",
+  "agents": ["./.claude-plugin/agents/ham-auditor.md", "./.claude-plugin/agents/ham-challenger.md", "./.claude-plugin/agents/ham-agent.md"],
+  "author": { "name": "6b0ngdal" },
+  "hooks": "./.claude-plugin/hooks.json",
+  "mcpServers": "./.claude-plugin/mcp.json",
+  "license": "MIT"
+}

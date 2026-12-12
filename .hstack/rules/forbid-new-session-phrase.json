@@ -1,0 +1,7 @@
+{
+  "id": "forbid-new-session-phrase",
+  "kind": "forbid_regex",
+  "pattern": "새\\s*세션",
+  "fileGlobs": ["scripts/**/*.mjs"],
+  "message": "무인 자율 세션에서는 사용자에게 새 세션 전환을 요구하는 문구를 금지한다."
+}
